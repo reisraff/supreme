@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.1.0](https://github.com/reisraff/supreme/compare/v0.1.0-beta.7...v0.1.0) (2026-12-10)
+
+
+### Features
+
+* draw bold text in the editor and terminals ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* fall back to system fonts for Chinese, Japanese, Korean and emoji ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* open files over 1 MB read-only, with Edit Anyway ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* open Windows-1252 and UTF-16 files and keep their encoding ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* protect files and finish the 0.1.0 essentials ([#13](https://github.com/reisraff/supreme/issues/13)) ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* recover unsaved tabs after a crash ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* reopen the open files, cursors and folders after a restart ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* replace in folder with a preview, search unsaved tabs, and add Save All ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* use the system file dialogs for Open File, Add Folder and Save As ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* write a crash log and report it on the next start ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+
+
+### Bug Fixes
+
+* keep CRLF line endings on save ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* notice files changed by other programs, reloading clean tabs and asking before overwriting ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* save through a temporary file and a rename, so a crash or a full disk never leaves a half-written file ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+* send sidebar deletes to the Recycle Bin or Trash ([3d2824c](https://github.com/reisraff/supreme/commit/3d2824c4e9f9b590b1cdc2628ab338a2cd2a268c))
+
 ## [0.1.0-beta.7](https://github.com/reisraff/supreme/compare/v0.1.0-beta.6...v0.1.0-beta.7) (2026-12-10)
 
 

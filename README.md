@@ -9,7 +9,7 @@ My own text editor: small, fast to start, and keyboard-driven. Written in Rust
 with [egui/eframe](https://github.com/emilk/egui). Runs on Linux, macOS, and Windows,
 with a `subl`-style launcher (`sup`).
 
-> **Status:** `0.1.0-beta.7`, an MVP beta. Expect rough edges. <!-- x-release-please-version -->
+> **Status:** `0.1.0`, an MVP beta. Expect rough edges. <!-- x-release-please-version -->
 
 **Website and live demo: [reisraff.github.io/supreme](https://reisraff.github.io/supreme/)**. Try the editor, the palette and the terminals in your browser.
 

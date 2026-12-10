@@ -1,7 +1,7 @@
 # Supreme
 
 A personal text editor in Rust on **egui/eframe 0.31**. One window: a folder
-sidebar (several folders), tabbed editor, status bar. Version `0.1.0-beta.7`. <!-- x-release-please-version -->
+sidebar (several folders), tabbed editor, status bar. Version `0.1.0`. <!-- x-release-please-version -->
 
 ## Layout
 
