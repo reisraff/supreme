@@ -21,11 +21,17 @@ regex = "1"
 serde_json = "1"
 # Terminals: escape codes, screen grid, scrollback and the PTY (Unix pty, Windows ConPTY)
 alacritty_terminal = "0.25"
+# Sidebar Delete sends files to the Recycle Bin / Trash
+trash = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # rustix-openpty 0.1.1 (pulled by alacritty_terminal 0.25) omits rustix's `std`
 # feature, which Linux gets via winit but macOS does not.
 rustix = { version = "0.38", features = ["std"] }
+
+# Native open/save/folder dialogs (macOS uses osascript instead: see app.rs)
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 # Windows: a job object ends the terminals' consoles and shells with Supreme (src/term/job.rs)
 [target.'cfg(windows)'.dependencies]

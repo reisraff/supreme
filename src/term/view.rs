@@ -528,14 +528,17 @@ fn paint(ui: &egui::Ui, engine: &Engine, theme: &Theme, font: &FontId, origin: P
     let selection = content.selection;
     let cursor = content.cursor;
 
-    // Text is drawn in runs of plain ASCII with one colour; anything else
-    // (box drawing, CJK, emoji) one cell at a time, centred.
+    // Text is drawn in runs of plain ASCII with one colour and weight;
+    // anything else (box drawing, CJK, emoji) one cell at a time, centred.
+    let bold_font = crate::fonts::bold(font);
     let mut run = String::new();
     let mut run_start = Pos2::ZERO;
     let mut run_color = Color32::TRANSPARENT;
-    let flush = |run: &mut String, at: Pos2, color: Color32| {
+    let mut run_bold = false;
+    let flush = |run: &mut String, at: Pos2, color: Color32, bold: bool| {
         if !run.trim().is_empty() {
-            painter.text(at, egui::Align2::LEFT_TOP, run.as_str(), font.clone(), color);
+            let f = if bold { &bold_font } else { font };
+            painter.text(at, egui::Align2::LEFT_TOP, run.as_str(), f.clone(), color);
         }
         run.clear();
     };
@@ -549,7 +552,7 @@ fn paint(ui: &egui::Ui, engine: &Engine, theme: &Theme, font: &FontId, origin: P
         let x = origin.x + item.point.column.0 as f32 * cell.x;
         let y = origin.y + row as f32 * cell.y;
         if item.point.line.0 != last_line {
-            flush(&mut run, run_start, run_color);
+            flush(&mut run, run_start, run_color, run_bold);
             last_line = item.point.line.0;
         }
         let bold = flags.contains(Flags::BOLD);
@@ -587,17 +590,19 @@ fn paint(ui: &egui::Ui, engine: &Engine, theme: &Theme, font: &FontId, origin: P
         let c = item.cell.c;
         let plain = c.is_ascii_graphic() || c == ' ';
         if plain && !is_cursor {
-            if run.is_empty() || run_color != fg {
-                flush(&mut run, run_start, run_color);
+            if run.is_empty() || run_color != fg || run_bold != bold {
+                flush(&mut run, run_start, run_color, run_bold);
                 run_start = Pos2::new(x, y);
                 run_color = fg;
+                run_bold = bold;
             }
             run.push(c);
             continue;
         }
-        flush(&mut run, run_start, run_color);
+        flush(&mut run, run_start, run_color, run_bold);
         if c != ' ' && c != '\t' {
-            painter.text(cell_rect.center_top() + Vec2::new(0.0, 0.0), egui::Align2::CENTER_TOP, c, font.clone(), fg);
+            let f = if bold { &bold_font } else { font };
+            painter.text(cell_rect.center_top() + Vec2::new(0.0, 0.0), egui::Align2::CENTER_TOP, c, f.clone(), fg);
         }
         if is_cursor && !(focused && cursor.shape == CursorShape::Block) {
             let stroke = Stroke::new(1.5_f32, theme.cursor);
@@ -614,7 +619,7 @@ fn paint(ui: &egui::Ui, engine: &Engine, theme: &Theme, font: &FontId, origin: P
             }
         }
     }
-    flush(&mut run, run_start, run_color);
+    flush(&mut run, run_start, run_color, run_bold);
 
     // Scrolled back: say how far, and how to get back.
     if offset > 0 {

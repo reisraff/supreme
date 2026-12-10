@@ -54,7 +54,11 @@ pub fn read_children(dir: &Path) -> Vec<Node> {
     };
     let mut nodes: Vec<Node> = entries
         .filter_map(Result::ok)
-        .filter(|e| !HIDDEN.contains(&e.file_name().to_string_lossy().as_ref()))
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            !HIDDEN.contains(&name.as_ref()) && !crate::fileio::is_temp_name(&name)
+        })
         .map(|e| Node::new(&e.path()))
         .collect();
     nodes.sort_by(|a, b| {

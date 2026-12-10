@@ -9,10 +9,14 @@ sidebar (several folders), tabbed editor, status bar. Version `0.1.0-beta.7`. <!
 |------|------|
 | `src/main.rs` | CLI parsing (`[-a] [PATH...]`), single-instance handoff, eframe launch |
 | `src/app.rs` | `Supreme` app state and all UI: menu, sidebar, tabs, editor, status bar, modal dialogs |
-| `src/document.rs` | `Document`: one buffer (path, text, saved hash, cursor line/col) |
+| `src/document.rs` | `Document`: one buffer (path, text, saved hash, encoding, line endings, disk `Stamp`, read-only for files over `READ_ONLY_ABOVE`, cursor line/col); `reload`, `changed_on_disk` |
+| `src/fileio.rs` | `decode`/`encode` (UTF-8, UTF-8 BOM, UTF-16 with BOM, Windows-1252; CRLF files edited as LF), `write_atomic` (temp file + fsync + rename, keeps permissions and symlinks), `stamp` (mtime + length) |
+| `src/recovery.rs` | Panic hook → `crash.log` (+ `crash.unread` until reported); `Recovery`: unsaved buffers copied every 5 s to `recovery/<pid-ms>/`, a heartbeat thread touches `alive`; sessions whose heartbeat is older than 20 s are offered on the next start |
+| `src/pick.rs` | System file dialogs on a thread: `rfd` on Windows/Linux (XDG portal), `osascript` on macOS. On Linux `available()` first checks for the portal service and a FileChooser backend (WSLg has neither, and the D-Bus call would hang); without them, or with an answer within 250 ms, it falls back to the typed-path dialog |
+| `src/fonts.rs` | Font setup: system CJK/emoji fonts added behind every family, and the `mono-bold` family (bundled Hack Bold, `assets/fonts/`) for bold scopes and terminal bold |
 | `src/highlight.rs` | `Syntaxes` (grammars incl. the user's `syntaxes/`, the theme built from `theme.toml`, `languages.toml` rules, `detect()`) and `Cache` (per-line highlighting state, `scopes_at`) |
 | `src/detect.rs` | `Detector`: guesses a language from text with weighted regex rules; built-ins in `src/detect_default.toml`, user's in `detect.toml` |
-| `src/config.rs` | Config folder (`SUPREME_CONFIG`, `%APPDATA%\supreme`, `~/.config/supreme`), file templates, `State` (`state.toml`: font size, languages set by hand, terminal sessions), `terminal.toml` template, `Watch` (mtime polling), `glob` |
+| `src/config.rs` | Config folder (`SUPREME_CONFIG`, `%APPDATA%\supreme`, `~/.config/supreme`), file templates, `State` (`state.toml`: font size, languages set by hand, terminal sessions, open files with cursors, sidebar folders), `terminal.toml` template, `Watch` (mtime polling), `glob` |
 | `src/palette.rs` | Command palette UI, `Command` enum, fuzzy `score`/`filter` |
 | `src/cursors.rs` | `Multi`: several selections edited together (insert, delete, paste, moves, Ctrl+D `select_next`, `add_line`); `CharMap` char↔byte |
 | `src/editing.rs` | Glue to the single-cursor `TextEdit`: takes editing events away from it while there are several cursors, and paints extra carets, selections and find matches (`Rows`) |
@@ -61,6 +65,9 @@ sidebar (several folders), tabbed editor, status bar. Version `0.1.0-beta.7`. <!
 - "Unsaved" compares a hash of the text with the hash at the last save, so undoing back to the saved text clears it.
 - The editor layouter turns off wrapping, so the line-number gutter (a label next to the `TextEdit`) stays in line with the text. Keep gutter and editor on the same `FontId`.
 - `-a` paths arrive on an `mpsc` channel that `update()` drains every frame.
+- **Files on disk:** every write of a user file goes through `fileio::write_atomic` and `Document::save_as`; never `fs::write` a user's file. `check_disk` runs on focus gain, every 2 s for the active tab, and on tab switch; `save()` asks (`Dialog::DiskChanged`) before writing over an outside change.
+- **Session and recovery:** `save_session` (open files, cursors, folders → `state.toml`) runs on the recovery tick (5 s) and in `on_exit`; `on_exit` also clears this run's recovery folder, so only a crash or kill leaves one behind.
+- **Large files:** `large_file_timing` (ignored test) measures editor frames headless. egui re-lays out the whole galley on each edit (~200 ms at 1 MB), hence read-only above 1 MB. Run it capped: `systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 cargo test --release -- --ignored --nocapture large_file_timing` (WSL has 6 GB; an 8 MB case once thrashed it).
 - `Supreme::open_paths`: folders join the sidebar, files open in tabs, and a missing file whose folder exists opens as a new empty buffer.
 
 ## Toolchain constraints

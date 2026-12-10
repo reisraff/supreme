@@ -95,7 +95,7 @@ base = "Supreme Night"
 # Sublime scope selectors, as in a .sublime-color-scheme. A rule here beats
 # the base theme for that scope and everything inside it ("string" also
 # recolours "string.quoted.double"). Among your own rules the more specific
-# selector wins, then the later rule. Bold is accepted but not shown yet.
+# selector wins, then the later rule.
 # Run "View: Show Scope Name" (Ctrl+Alt+Shift+P) to see the scopes under
 # the cursor; click them in the status bar to copy.
 #
@@ -156,6 +156,23 @@ pub struct State {
     /// Terminal sessions, reopened as fresh shells next time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminals: Vec<SavedTerminal>,
+    /// Open file tabs, in order, reopened next time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SavedFile>,
+    /// The tab that was active, an index into `files`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_file: Option<usize>,
+    /// Sidebar folders, shown again when Supreme starts without paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<PathBuf>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedFile {
+    pub path: PathBuf,
+    /// Cursor, 1-based.
+    pub line: usize,
+    pub column: usize,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -176,7 +193,7 @@ impl State {
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         let text = toml::to_string(self).map_err(|e| e.to_string())?;
-        let header = "# Written by Supreme: font size, languages set by hand with \"Set Syntax\", terminal sessions.\n";
+        let header = "# Written by Supreme: font size, languages set by hand with \"Set Syntax\", terminal sessions, open files and folders.\n";
         fs::create_dir_all(dir)
             .and_then(|()| fs::write(dir.join(STATE), format!("{header}{text}")))
             .map_err(|e| format!("{STATE}: {e}"))

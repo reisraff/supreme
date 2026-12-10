@@ -694,7 +694,8 @@ fn to_color32(c: Color) -> Color32 {
 
 fn format(font: &FontId, style: &Style) -> TextFormat {
     let color = to_color32(style.foreground);
-    let mut f = TextFormat::simple(font.clone(), color);
+    let font = if style.font_style.contains(FontStyle::BOLD) { crate::fonts::bold(font) } else { font.clone() };
+    let mut f = TextFormat::simple(font, color);
     f.italics = style.font_style.contains(FontStyle::ITALIC);
     if style.font_style.contains(FontStyle::UNDERLINE) {
         f.underline = Stroke::new(1.0_f32, color);

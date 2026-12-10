@@ -14,6 +14,8 @@ use crate::find;
 use crate::findbar::{BarAction, FindBar};
 use crate::highlight::{self, Syntaxes};
 use crate::palette::{Command, Item, Palette};
+use crate::pick;
+use crate::recovery::{self, Recovery};
 use crate::term::{self, shell, Session, Status};
 use crate::tree::Node;
 
@@ -36,9 +38,12 @@ const TERM_BAR_BG: Color32 = Color32::from_rgb(0x2e, 0x2f, 0x3a);
 
 const SC_NEW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 const SC_OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const SC_OPEN_FILE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
 const SC_SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const SC_SAVE_AS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+const SC_SAVE_ALL: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), Key::S);
 const SC_CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
 const SC_NEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::PageDown);
 const SC_PREV: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::PageUp);
@@ -66,11 +71,18 @@ const SC_SCOPE: KeyboardShortcut =
 
 enum Action {
     NewFile,
+    /// Add Folder through the system's folder dialog.
     OpenFolder,
+    /// Add Folder by typing its path.
+    TypeFolder,
+    /// Open File through the system's file dialog.
+    OpenFileDialog,
     OpenFile(PathBuf),
     Activate(usize),
     Save,
     SaveAs,
+    /// Save As by typing the path.
+    TypeSaveAs,
     Close(usize),
     RefreshTree,
     RemoveFolder(usize),
@@ -96,8 +108,17 @@ enum Action {
     RenameTerminal(u64),
     RestartTerminal(u64),
     CloseTerminal(u64),
+    /// Lets a large read-only file be edited after all.
+    EditAnyway(u64),
     /// A file:line clicked in a terminal.
     OpenAt { path: PathBuf, line: Option<usize>, column: Option<usize> },
+}
+
+/// What a system file dialog was opened for.
+enum PickFor {
+    AddFolder,
+    OpenFile,
+    SaveAs { doc_id: u64, close_after: bool },
 }
 
 enum Dialog {
@@ -107,18 +128,30 @@ enum Dialog {
     ConfirmQuit { error: Option<String> },
     Problems,
     NewEntry { dir: PathBuf, folder: bool, input: String, error: Option<String> },
+    /// `error` set: moving to the trash failed, and deleting for good is offered.
     Delete { path: PathBuf, error: Option<String> },
     RenameTerminal { id: u64, input: String },
     /// Closing a terminal that is still running a command.
     CloseTerminal { id: u64 },
     /// Quitting while terminals still run commands.
     QuitTerminals,
+    /// Another program changed an open file that has unsaved edits, or a
+    /// save is about to write over such a change (`saving`).
+    DiskChanged { doc_id: u64, saving: bool, close_after: bool },
+    /// At start: Supreme crashed last time (`crash`: its log), or left
+    /// unsaved work behind (`found`).
+    LastRun { crash: Option<PathBuf>, found: Option<recovery::Found> },
+    /// Confirms a replace across the files a folder search found.
+    ReplaceInFolder { files: Vec<PathBuf>, matches: usize, truncated: bool },
 }
 
 pub struct Supreme {
     roots: Vec<Node>,
     incoming: Receiver<Vec<PathBuf>>,
-    folder_pick: Option<Receiver<Option<PathBuf>>>,
+    /// A system file dialog on screen.
+    picking: Option<(PickFor, pick::Pending)>,
+    /// A system dialog to open on the next frame.
+    pending_pick: Option<(pick::Kind, PickFor)>,
     syntaxes: Syntaxes,
     config_dir: PathBuf,
     /// Languages set by hand, per file.
@@ -145,6 +178,12 @@ pub struct Supreme {
     focus_editor: bool,
     allow_close: bool,
     title: String,
+    /// Whether the window had focus last frame: files are checked for
+    /// outside changes when it comes back.
+    focused: bool,
+    next_disk_check: Instant,
+    /// Copies of unsaved buffers, for after a crash.
+    recovery: Recovery,
 }
 
 impl Supreme {
@@ -160,10 +199,12 @@ impl Supreme {
         let mut app = Self {
             roots: Vec::new(),
             incoming,
-            folder_pick: None,
+            picking: None,
+            pending_pick: None,
             watch: config::Watch::new(&config_dir, syntaxes.extra_files.clone()),
             state: config::State::load(&config_dir),
             syntaxes,
+            recovery: Recovery::new(&config_dir),
             config_dir,
             theme_names,
             palette: None,
@@ -183,10 +224,13 @@ impl Supreme {
             focus_editor: false,
             allow_close: false,
             title: String::new(),
+            focused: true,
+            next_disk_check: Instant::now(),
         };
         app.font_size = app.state.font_size.unwrap_or(FONT_SIZE).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
         // Ctrl+= / Ctrl+- change the editor font, not the whole UI.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        cc.egui_ctx.set_fonts(crate::fonts::definitions());
         app.apply_visuals(&cc.egui_ctx);
         app.load_term_settings();
         for saved in app.state.terminals.clone() {
@@ -195,8 +239,99 @@ impl Supreme {
         }
         term::assign_names(&mut app.terms);
         app.report_problems();
+        app.reopen_session(paths.is_empty());
         app.open_paths(&paths);
+        let crash = recovery::take_crash_note(&app.config_dir);
+        let found = app.recovery.find_left();
+        if crash.is_some() || found.is_some() {
+            app.dialog = Some(Dialog::LastRun { crash, found });
+        }
         app
+    }
+
+    /// Reopens the tabs open last time, with their cursors, and (`folders`)
+    /// the sidebar folders. Files that are gone are skipped.
+    fn reopen_session(&mut self, folders: bool) {
+        if folders {
+            for f in self.state.folders.clone() {
+                if f.is_dir() {
+                    self.add_folder(&f);
+                }
+            }
+        }
+        let mut active = None;
+        for (n, saved) in self.state.files.clone().into_iter().enumerate() {
+            if !saved.path.is_file() || self.docs.iter().any(|d| d.path.as_deref() == Some(saved.path.as_path())) {
+                continue;
+            }
+            let id = self.take_id();
+            let Ok(mut doc) = Document::open(id, &saved.path) else { continue };
+            let at = char_at(&doc.text, saved.line, saved.column);
+            doc.set_cursor(at);
+            doc.select = Some(Sel::caret(at));
+            self.push_doc(doc);
+            if self.state.active_file == Some(n) {
+                active = Some(self.docs.len() - 1);
+            }
+        }
+        if let Some(i) = active.or(self.docs.len().checked_sub(1)) {
+            self.activate(i);
+        }
+    }
+
+    /// Writes the open tabs and folders to state.toml when they changed.
+    fn save_session(&mut self) {
+        let files: Vec<config::SavedFile> = self
+            .docs
+            .iter()
+            .filter_map(|d| Some(config::SavedFile { path: d.path.clone()?, line: d.line, column: d.column }))
+            .collect();
+        let active_file = self.active.and_then(|a| {
+            let path = self.docs[a].path.as_deref()?;
+            files.iter().position(|f| f.path == path)
+        });
+        let folders: Vec<PathBuf> = self.roots.iter().map(|r| r.path.clone()).collect();
+        if files == self.state.files && active_file == self.state.active_file && folders == self.state.folders {
+            return;
+        }
+        self.state.files = files;
+        self.state.active_file = active_file;
+        self.state.folders = folders;
+        if let Err(e) = self.state.save(&self.config_dir) {
+            self.error(e);
+        }
+    }
+
+    /// Opens buffers saved by `Recovery` as unsaved tabs: over their file
+    /// when it still exists, so saving writes them back there.
+    fn restore(&mut self, files: Vec<recovery::Saved>) {
+        for saved in files {
+            let id = self.take_id();
+            let mut doc = match &saved.path {
+                Some(p) if p.is_file() => match Document::open(id, p) {
+                    Ok(d) => d,
+                    Err(_) => Document::new_at(id, p),
+                },
+                Some(p) => Document::new_at(id, p),
+                None => Document::untitled(id),
+            };
+            doc.text = saved.text;
+            doc.mark_unsaved();
+            match saved.path.as_deref().and_then(|p| self.docs.iter().position(|d| d.path.as_deref() == Some(p))) {
+                // Already open (reopened or from the command line): that tab
+                // keeps its place and takes the recovered text.
+                Some(i) => {
+                    let open = &mut self.docs[i];
+                    open.text = doc.text;
+                    open.mark_unsaved();
+                    open.multi = None;
+                    open.select = Some(Sel::caret(0));
+                    text_edited(open);
+                    self.activate(i);
+                }
+                None => self.push_doc(doc),
+            }
+        }
     }
 
     fn apply_visuals(&self, ctx: &egui::Context) {
@@ -308,6 +443,43 @@ impl Supreme {
             self.active = Some(index);
             self.focus_editor = true;
             self.shown_term = None;
+            self.check_disk(Some(index));
+        }
+    }
+
+    /// Looks for files another program changed (one tab, or all): a tab
+    /// without edits reloads, one with edits asks first.
+    fn check_disk(&mut self, only: Option<usize>) {
+        let indexes: Vec<usize> = match only {
+            Some(i) => vec![i],
+            None => (0..self.docs.len()).collect(),
+        };
+        for i in indexes {
+            let doc = &mut self.docs[i];
+            if !doc.changed_on_disk() {
+                continue;
+            }
+            let name = doc.name();
+            if doc.deleted_on_disk() {
+                // Stop asking; saving writes it again.
+                doc.disk = None;
+                self.error(format!("{name} was deleted on disk; Save writes it again"));
+            } else if !doc.is_dirty() {
+                match doc.reload() {
+                    Ok(()) => {
+                        let doc = &mut self.docs[i];
+                        doc.language = self.syntaxes.detect(doc.path.as_deref(), &doc.text, doc.forced.as_deref());
+                        self.info(format!("Reloaded {name}: it changed on disk"));
+                    }
+                    Err(e) => {
+                        self.docs[i].accept_disk();
+                        self.error(format!("{name} changed on disk and can't be read: {e}"));
+                    }
+                }
+            } else if self.dialog.is_none() {
+                let doc_id = doc.id;
+                self.dialog = Some(Dialog::DiskChanged { doc_id, saving: false, close_after: false });
+            }
         }
     }
 
@@ -342,10 +514,20 @@ impl Supreme {
         let doc = &mut self.docs[index];
         if doc.path.is_none() {
             let doc_id = doc.id;
-            let input = self.default_dir().join("untitled.txt").display().to_string();
-            self.dialog = Some(Dialog::SaveAs { doc_id, input, error: None, close_after });
+            self.pick_save_as(doc_id, close_after);
             return;
         }
+        if doc.changed_on_disk() && !doc.deleted_on_disk() {
+            let doc_id = doc.id;
+            self.dialog = Some(Dialog::DiskChanged { doc_id, saving: true, close_after });
+            return;
+        }
+        self.write(index, close_after);
+    }
+
+    /// Saves a tab that has a path, without asking about changes on disk.
+    fn write(&mut self, index: usize, close_after: bool) {
+        let doc = &mut self.docs[index];
         match doc.save() {
             Ok(()) => {
                 let name = doc.name();
@@ -361,13 +543,100 @@ impl Supreme {
         }
     }
 
-    fn save_as_dialog(&mut self, index: usize) {
+    /// The typed-path Save As dialog.
+    fn save_as_dialog(&mut self, index: usize, close_after: bool) {
         let doc = &self.docs[index];
         let input = match &doc.path {
             Some(p) => p.display().to_string(),
             None => self.default_dir().join("untitled.txt").display().to_string(),
         };
-        self.dialog = Some(Dialog::SaveAs { doc_id: doc.id, input, error: None, close_after: false });
+        self.dialog = Some(Dialog::SaveAs { doc_id: doc.id, input, error: None, close_after });
+    }
+
+    /// Opens a system file dialog, unless one is open already.
+    fn start_pick(&mut self, ctx: &egui::Context, kind: pick::Kind, what: PickFor) {
+        if self.picking.is_none() {
+            let start_in = self.terminal_dir();
+            self.picking = Some((what, pick::start(kind, &start_in, ctx)));
+        }
+    }
+
+    /// Save As through the system's dialog, starting at the file's own place.
+    fn pick_save_as(&mut self, doc_id: u64, close_after: bool) {
+        let Some(index) = self.index_of(doc_id) else { return };
+        let (dir, name) = match &self.docs[index].path {
+            Some(p) => (p.parent().map_or_else(|| self.default_dir(), Path::to_path_buf), self.docs[index].name()),
+            None => (self.terminal_dir(), "untitled.txt".to_owned()),
+        };
+        // Started on the next frame, where a context is at hand.
+        self.pending_pick = Some((pick::Kind::Save { dir, name }, PickFor::SaveAs { doc_id, close_after }));
+    }
+
+    /// The answer of a system file dialog, once it's closed.
+    fn poll_pick(&mut self, ctx: &egui::Context) {
+        if let Some((kind, what)) = self.pending_pick.take() {
+            self.start_pick(ctx, kind, what);
+        }
+        let Some(answer) = self.picking.as_ref().and_then(|(_, p)| p.poll()) else { return };
+        let Some((what, _)) = self.picking.take() else { return };
+        match (what, answer) {
+            (_, pick::Answer::Cancelled) => {}
+            (PickFor::AddFolder, pick::Answer::Picked(p)) => {
+                if p.is_dir() {
+                    self.add_folder(&p);
+                }
+            }
+            (PickFor::AddFolder, pick::Answer::Unavailable) => self.apply(ctx, Action::TypeFolder),
+            (PickFor::OpenFile, pick::Answer::Picked(p)) => self.open_file(&p),
+            (PickFor::OpenFile, pick::Answer::Unavailable) => {
+                self.error("No file dialog here: click a file in the sidebar, or run supreme -a PATH");
+            }
+            (PickFor::SaveAs { doc_id, close_after }, pick::Answer::Picked(p)) => {
+                if let Some(index) = self.index_of(doc_id) {
+                    // The system dialog has asked about replacing a file already.
+                    if let Err(e) = self.save_to(index, &p, close_after, true) {
+                        self.error(e);
+                    }
+                }
+            }
+            (PickFor::SaveAs { doc_id, close_after }, pick::Answer::Unavailable) => {
+                if let Some(index) = self.index_of(doc_id) {
+                    self.save_as_dialog(index, close_after);
+                }
+            }
+        }
+    }
+
+    /// Saves the tab under a new path. `replace_ok`: the user already agreed
+    /// to replace an existing file there.
+    fn save_to(&mut self, index: usize, path: &Path, close_after: bool, replace_ok: bool) -> Result<(), String> {
+        let doc_id = self.docs[index].id;
+        let is_own_file = self.docs[index].path.as_deref() == Some(path);
+        if path.is_dir() {
+            return Err("That is a folder; add a file name".into());
+        }
+        if path.exists() && !is_own_file && !replace_ok {
+            return Err(format!("{} already exists", path.display()));
+        }
+        if self.docs.iter().any(|d| d.id != doc_id && d.path.as_deref() == Some(path)) {
+            return Err("That file is open in another tab".into());
+        }
+        self.docs[index].save_as(path).map_err(|e| format!("Can't save {}: {e}", path.display()))?;
+        // A new name can mean a new language (untitled → notes.md).
+        let doc = &mut self.docs[index];
+        doc.language = self.syntaxes.detect(doc.path.as_deref(), &doc.text, doc.forced.as_deref());
+        let forced = doc.forced.clone();
+        self.info(format!("Saved {}", path.display()));
+        if forced.is_some() {
+            if let Err(e) = self.remember_language(path, forced.as_deref()) {
+                self.error(e);
+            }
+        }
+        self.refresh_roots(Some(path));
+        if close_after {
+            self.remove(index);
+        }
+        Ok(())
     }
 
     fn close(&mut self, index: usize) {
@@ -480,23 +749,12 @@ impl Supreme {
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::NewFile => self.new_file(),
-            Action::OpenFolder => {
-                if cfg!(target_os = "macos") {
-                    if self.folder_pick.is_none() {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        self.folder_pick = Some(rx);
-                        let ctx = ctx.clone();
-                        std::thread::spawn(move || {
-                            let picked = pick_folder_macos();
-                            let _ = tx.send(picked);
-                            ctx.request_repaint();
-                        });
-                    }
-                } else {
-                    let input = self.default_dir().display().to_string();
-                    self.dialog = Some(Dialog::OpenFolder { input, error: None });
-                }
+            Action::OpenFolder => self.start_pick(ctx, pick::Kind::Folder, PickFor::AddFolder),
+            Action::TypeFolder => {
+                let input = self.default_dir().display().to_string();
+                self.dialog = Some(Dialog::OpenFolder { input, error: None });
             }
+            Action::OpenFileDialog => self.start_pick(ctx, pick::Kind::Open, PickFor::OpenFile),
             Action::OpenFile(p) => self.open_file(&p),
             Action::Activate(i) => self.activate(i),
             Action::Save => {
@@ -506,7 +764,13 @@ impl Supreme {
             }
             Action::SaveAs => {
                 if let Some(i) = self.active {
-                    self.save_as_dialog(i);
+                    let doc_id = self.docs[i].id;
+                    self.pick_save_as(doc_id, false);
+                }
+            }
+            Action::TypeSaveAs => {
+                if let Some(i) = self.active {
+                    self.save_as_dialog(i, false);
                 }
             }
             Action::Close(i) => self.close(i),
@@ -557,6 +821,12 @@ impl Supreme {
                 Some(_) => self.close_terminal(id),
                 None => {}
             },
+            Action::EditAnyway(doc_id) => {
+                if let Some(i) = self.index_of(doc_id) {
+                    self.docs[i].read_only = false;
+                    self.focus_editor = true;
+                }
+            }
             Action::OpenAt { path, line, column } => {
                 self.open_file(&path);
                 if let (Some(i), Some(line)) = (self.active, line) {
@@ -671,7 +941,15 @@ impl Supreme {
                 return;
             }
             BarAction::SearchFolder => {
-                bar.start_folder_search();
+                let buffers = self.docs.iter().filter_map(|d| Some((d.path.clone()?, d.text.clone()))).collect();
+                bar.start_folder_search(buffers);
+                return;
+            }
+            BarAction::ReplaceInFolder => {
+                let files = bar.results.files();
+                let matches = bar.results.hits.len();
+                let truncated = bar.results.done.is_some_and(|(_, t)| t);
+                self.dialog = Some(Dialog::ReplaceInFolder { files, matches, truncated });
                 return;
             }
             BarAction::OpenHit(k) => {
@@ -692,6 +970,10 @@ impl Supreme {
         }
         let (Some(i), Some(sel)) = (self.active, sel) else { return };
         let doc = &mut self.docs[i];
+        if doc.read_only && matches!(action, BarAction::ReplaceNext | BarAction::ReplaceAll) {
+            self.error("This large file is read-only; click Edit Anyway above it first");
+            return;
+        }
         bar.refresh(doc.id, doc.text_hash(), &doc.text);
         let pick = |doc: &mut Document, range: &std::ops::Range<usize>| {
             doc.multi = None;
@@ -756,6 +1038,95 @@ impl Supreme {
         }
         if none && !bar.query.text.is_empty() && bar.error.is_none() {
             self.info("No matches");
+        }
+    }
+
+    /// Replaces the folder search's matches in each file it found. Each file
+    /// opens in a tab (or uses its open tab) and changes there, unsaved, so
+    /// the change can be checked and saved, or closed without saving.
+    fn replace_in_folder(&mut self, files: &[PathBuf]) {
+        let Some(bar) = self.find.as_ref() else { return };
+        let Some(re) = bar.results.regex.clone() else { return };
+        let (query, with) = (bar.results.query.clone(), bar.replace.clone());
+        let (mut total, mut changed, mut failed) = (0, 0, Vec::new());
+        let active = self.active;
+        for path in files {
+            let index = match self.docs.iter().position(|d| d.path.as_deref() == Some(path.as_path())) {
+                Some(i) => i,
+                None => {
+                    let id = self.take_id();
+                    match Document::open(id, path) {
+                        Ok(doc) => {
+                            self.push_doc(doc);
+                            self.docs.len() - 1
+                        }
+                        Err(e) => {
+                            failed.push(format!("{}: {e}", path.display()));
+                            continue;
+                        }
+                    }
+                }
+            };
+            let doc = &mut self.docs[index];
+            let (text, n) = find::replace_all(&query, &re, &doc.text, &with);
+            if n > 0 {
+                doc.text = text;
+                doc.multi = None;
+                let caret = doc.cursor.min(doc.text.chars().count());
+                doc.select = Some(Sel::caret(caret));
+                text_edited(doc);
+                total += n;
+                changed += 1;
+            }
+        }
+        if let Some(a) = active.filter(|&a| a < self.docs.len()) {
+            self.activate(a);
+        }
+        if failed.is_empty() {
+            let m = if total == 1 { "match" } else { "matches" };
+            let f = if changed == 1 { "file" } else { "files" };
+            self.info(format!("Replaced {total} {m} in {changed} {f} (unsaved)"));
+        } else {
+            self.error(format!("Not changed: {}", failed.join("; ")));
+        }
+        // The old hits point at text that's gone; search again.
+        self.search_folder_again();
+    }
+
+    fn search_folder_again(&mut self) {
+        let buffers = self.docs.iter().filter_map(|d| Some((d.path.clone()?, d.text.clone()))).collect();
+        if let Some(bar) = self.find.as_mut() {
+            bar.start_folder_search(buffers);
+        }
+    }
+
+    /// Saves every tab with unsaved changes that has a file; untitled ones
+    /// are left for Save As.
+    fn save_all(&mut self) {
+        let (mut saved, mut failed) = (0, Vec::new());
+        for i in 0..self.docs.len() {
+            let doc = &mut self.docs[i];
+            if !doc.is_dirty() || doc.path.is_none() {
+                continue;
+            }
+            if doc.changed_on_disk() && !doc.deleted_on_disk() {
+                failed.push(format!("{} (changed on disk; save it on its own)", doc.name()));
+                continue;
+            }
+            match doc.save() {
+                Ok(()) => saved += 1,
+                Err(e) => failed.push(format!("{}: {e}", doc.name())),
+            }
+        }
+        let untitled = self.docs.iter().filter(|d| d.is_dirty() && d.path.is_none()).count();
+        let mut msg = format!("Saved {saved} {}", if saved == 1 { "file" } else { "files" });
+        if untitled > 0 {
+            msg.push_str(&format!("; {untitled} untitled left (Save As)"));
+        }
+        if failed.is_empty() {
+            self.info(msg);
+        } else {
+            self.error(format!("{msg}; not saved: {}", failed.join(", ")));
         }
     }
 
@@ -844,17 +1215,24 @@ impl Supreme {
         Ok(())
     }
 
-    /// Deletes a file or folder from disk and closes its tabs.
-    fn delete_entry(&mut self, path: &Path) -> Result<(), String> {
-        let result = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
-        result.map_err(|e| format!("Can't delete {}: {e}", path.display()))?;
+    /// Moves a file or folder to the Recycle Bin / Trash (or, `for_good`,
+    /// deletes it from disk) and closes its tabs.
+    fn delete_entry(&mut self, path: &Path, for_good: bool) -> Result<(), String> {
+        let result = if for_good {
+            let r = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+            r.map_err(|e| e.to_string())
+        } else {
+            trash::delete(path).map_err(|e| e.to_string())
+        };
+        result.map_err(|e| format!("Can't {} {}: {e}", if for_good { "delete" } else { "move to the trash" }, path.display()))?;
         while let Some(i) = self.docs.iter().position(|d| d.path.as_deref().is_some_and(|p| p.starts_with(path))) {
             self.remove(i);
         }
         if let Some(parent) = path.parent() {
             self.refresh_dir(parent);
         }
-        self.info(format!("Deleted {}", path.display()));
+        let how = if for_good { "Deleted" } else { trash_word(true) };
+        self.info(format!("{how} {}", path.display()));
         Ok(())
     }
 
@@ -873,7 +1251,20 @@ impl Supreme {
             Command::ShowProblems => self.dialog = Some(Dialog::Problems),
             Command::NewFile => self.apply(ctx, Action::NewFile),
             Command::AddFolder => self.apply(ctx, Action::OpenFolder),
+            Command::AddFolderTyped => self.apply(ctx, Action::TypeFolder),
+            Command::OpenFile => self.apply(ctx, Action::OpenFileDialog),
+            Command::SaveAsTyped => self.apply(ctx, Action::TypeSaveAs),
+            Command::SaveAll => self.save_all(),
             Command::Save => self.apply(ctx, Action::Save),
+            Command::ConvertUtf8 => {
+                if let Some(i) = self.active {
+                    let doc = &mut self.docs[i];
+                    let from = doc.encoding.label();
+                    doc.encoding = crate::fileio::Encoding::Utf8;
+                    doc.mark_unsaved();
+                    self.info(format!("Converted from {from} to UTF-8; save to write it"));
+                }
+            }
             Command::SaveAs => self.apply(ctx, Action::SaveAs),
             Command::CloseTab => {
                 if let Some(i) = self.active {
@@ -937,6 +1328,10 @@ impl Supreme {
             items.push(Item::new(scope_label, shortcut(&SC_SCOPE), Command::ShowScope));
             items.push(Item::new("File: Save", shortcut(&SC_SAVE), Command::Save));
             items.push(Item::new("File: Save As…", shortcut(&SC_SAVE_AS), Command::SaveAs));
+            items.push(Item::new("File: Save As (Type Path)…", "", Command::SaveAsTyped));
+            if doc.encoding != crate::fileio::Encoding::Utf8 {
+                items.push(Item::new("File: Convert to UTF-8", format!("now {}", doc.encoding.label()), Command::ConvertUtf8));
+            }
             items.push(Item::new("File: Close Tab", shortcut(&SC_CLOSE), Command::CloseTab));
             items.push(Item::new("Find: Find…", shortcut(&SC_FIND), Command::Find));
             items.push(Item::new("Find: Find and Replace…", shortcut(&SC_REPLACE), Command::Replace));
@@ -963,8 +1358,13 @@ impl Supreme {
             let n = self.syntaxes.problems.len();
             items.push(Item::new("Preferences: Config Problems", format!("{n}"), Command::ShowProblems));
         }
+        if self.docs.iter().any(Document::is_dirty) {
+            items.push(Item::new("File: Save All", shortcut(&SC_SAVE_ALL), Command::SaveAll));
+        }
         items.push(Item::new("File: New File", shortcut(&SC_NEW), Command::NewFile));
         items.push(Item::new("File: Add Folder…", shortcut(&SC_OPEN), Command::AddFolder));
+        items.push(Item::new("File: Add Folder (Type Path)…", "", Command::AddFolderTyped));
+        items.push(Item::new("File: Open File…", shortcut(&SC_OPEN_FILE), Command::OpenFile));
         items.push(Item::new("File: Quit", shortcut(&SC_QUIT), Command::Quit));
         items
     }
@@ -1047,7 +1447,10 @@ impl Supreme {
                     actions.push(Action::AddCursor { up: false });
                 }
             }
-            // Shift+Ctrl+S must be checked before Ctrl+S.
+            // Shift+Ctrl+S and Alt+Ctrl+S must be checked before Ctrl+S.
+            if i.consume_shortcut(&SC_SAVE_ALL) {
+                actions.push(Action::Run(Command::SaveAll));
+            }
             if i.consume_shortcut(&SC_SAVE_AS) {
                 actions.push(Action::SaveAs);
             }
@@ -1056,6 +1459,10 @@ impl Supreme {
             }
             if i.consume_shortcut(&SC_NEW) {
                 actions.push(Action::NewFile);
+            }
+            // Ctrl+Shift+O must be checked before Ctrl+O.
+            if i.consume_shortcut(&SC_OPEN_FILE) {
+                actions.push(Action::OpenFileDialog);
             }
             if i.consume_shortcut(&SC_OPEN) {
                 actions.push(Action::OpenFolder);
@@ -1093,9 +1500,12 @@ impl Supreme {
                         };
                         let active = self.active;
                         item(ui, "New File", &SC_NEW, Some(Action::NewFile));
+                        item(ui, "Open File…", &SC_OPEN_FILE, Some(Action::OpenFileDialog));
                         item(ui, "Add Folder…", &SC_OPEN, Some(Action::OpenFolder));
                         item(ui, "Save", &SC_SAVE, active.map(|_| Action::Save));
                         item(ui, "Save As…", &SC_SAVE_AS, active.map(|_| Action::SaveAs));
+                        let any_dirty = self.docs.iter().any(Document::is_dirty);
+                        item(ui, "Save All", &SC_SAVE_ALL, any_dirty.then_some(Action::Run(Command::SaveAll)));
                         item(ui, "Close Tab", &SC_CLOSE, active.map(Action::Close));
                         ui.separator();
                         item(ui, "Quit", &SC_QUIT, Some(Action::Quit));
@@ -1255,6 +1665,19 @@ impl Supreme {
                                 actions.push(Action::Palette("Set Syntax: ".into()));
                             }
                             ui.separator();
+                            if doc.eol == crate::fileio::Eol::Crlf {
+                                ui.label("CRLF").on_hover_text("Windows line endings, kept on save");
+                                ui.separator();
+                            }
+                            if doc.encoding != crate::fileio::Encoding::Utf8 {
+                                let r = ui
+                                    .add(egui::Label::new(RichText::new(doc.encoding.label()).color(ACCENT)).sense(egui::Sense::click()))
+                                    .on_hover_text("The file's encoding, kept on save. Click to convert to UTF-8.");
+                                if r.clicked() {
+                                    actions.push(Action::Run(Command::ConvertUtf8));
+                                }
+                                ui.separator();
+                            }
                             ui.label(format!("Line {}, Column {}", doc.line, doc.column));
                             if let Some(m) = &doc.multi {
                                 ui.separator();
@@ -1517,6 +1940,18 @@ impl Supreme {
                 };
 
                 self.tab_strip(ui, Some(active), actions);
+                if self.docs[active].read_only {
+                    let doc = &self.docs[active];
+                    egui::Frame::default().fill(TERM_BAR_BG).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let mb = doc.text.len() as f64 / 1_048_576.0;
+                            if ui.button("Edit Anyway").on_hover_text("Each key lays out the whole file again: about 200 ms per MB").clicked() {
+                                actions.push(Action::EditAnyway(doc.id));
+                            }
+                            ui.add(egui::Label::new(RichText::new(format!("Large file ({mb:.1} MB): read-only, because typing in it lags.")).color(ACCENT)).truncate());
+                        });
+                    });
+                }
 
                 // Editor
                 let find = self.find.as_ref().filter(|f| f.folder.is_none());
@@ -1548,7 +1983,7 @@ impl Supreme {
                         if let Some(p) = primary {
                             editing::set_selection(ui.ctx(), editor_id, p);
                         }
-                    } else if has_focus {
+                    } else if has_focus && !doc.read_only {
                         let multi = doc.multi.as_mut().expect("checked above");
                         let (edited, any) = editing::apply_events(ui.ctx(), multi, &mut doc.text);
                         changed |= edited;
@@ -1568,7 +2003,7 @@ impl Supreme {
                 let first_line_before = first_line(&doc.text).to_owned();
                 let scroll_id = ("scroll", doc.id);
                 let current_sel = doc.multi.as_ref().map(|m| m.primary()).or_else(|| editing::selection(ui.ctx(), editor_id));
-                let Document { text, highlight: cache, language, multi, scroll, .. } = &mut *doc;
+                let Document { text, highlight: cache, language, multi, scroll, read_only, .. } = &mut *doc;
                 let colour = !language.is_plain() && text.len() <= highlight::MAX_BYTES;
                 let language_name = language.name.clone();
                 let mut layouter = |ui: &egui::Ui, text: &str, _wrap: f32| {
@@ -1602,7 +2037,10 @@ impl Supreme {
                             );
                             // Reserved now, filled after: find matches and extra selections go under the text.
                             let under = ui.painter().add(egui::Shape::Noop);
-                            let out = egui::TextEdit::multiline(text)
+                            // A `&str` buffer: selectable and copyable, never changed.
+                            let mut shown: &str = text.as_str();
+                            let buffer: &mut dyn egui::TextBuffer = if *read_only { &mut shown } else { text };
+                            let out = egui::TextEdit::multiline(buffer)
                                 .id(editor_id)
                                 .code_editor()
                                 .frame(false)
@@ -1748,34 +2186,9 @@ impl Supreme {
                 }
                 if submit {
                     let path = expand(&input, &self.default_dir());
-                    let is_own_file = self.docs[index].path.as_deref() == Some(path.as_path());
-                    if path.is_dir() {
-                        error = Some("That is a folder; add a file name".into());
-                    } else if path.exists() && !is_own_file {
-                        error = Some(format!("{} already exists", path.display()));
-                    } else if self.docs.iter().any(|d| d.id != doc_id && d.path.as_deref() == Some(path.as_path())) {
-                        error = Some("That file is open in another tab".into());
-                    } else {
-                        match self.docs[index].save_as(&path) {
-                            Ok(()) => {
-                                // A new name can mean a new language (untitled → notes.md).
-                                let doc = &mut self.docs[index];
-                                doc.language = self.syntaxes.detect(doc.path.as_deref(), &doc.text, doc.forced.as_deref());
-                                let forced = doc.forced.clone();
-                                self.info(format!("Saved {}", path.display()));
-                                if forced.is_some() {
-                                    if let Err(e) = self.remember_language(&path, forced.as_deref()) {
-                                        self.error(e);
-                                    }
-                                }
-                                self.refresh_roots(Some(&path));
-                                if close_after {
-                                    self.remove(index);
-                                }
-                                keep = false;
-                            }
-                            Err(e) => error = Some(format!("Can't save: {e}")),
-                        }
+                    match self.save_to(index, &path, close_after, false) {
+                        Ok(()) => keep = false,
+                        Err(e) => error = Some(e),
                     }
                 }
                 if keep {
@@ -1857,8 +2270,8 @@ impl Supreme {
                     let name = path.file_name().map_or(path.display().to_string(), |n| n.to_string_lossy().into_owned());
                     ui.heading(format!("Delete {name}?"));
                     ui.label(RichText::new(path.display().to_string()).weak().small());
-                    let what = if is_dir { "This folder and everything in it are" } else { "The file is" };
-                    ui.label(format!("{what} deleted from disk for good, not moved to the Recycle Bin."));
+                    let what = if is_dir { "This folder and everything in it go" } else { "The file goes" };
+                    ui.label(format!("{what} to the {}, where you can restore {}.", trash_word(false), if is_dir { "them" } else { "it" }));
                     if open_count > 0 {
                         let tabs = if open_count == 1 { "Its open tab closes".to_owned() } else { format!("Its {open_count} open tabs close") };
                         let lost = if unsaved { ", and unsaved changes are lost" } else { "" };
@@ -1868,22 +2281,26 @@ impl Supreme {
                         ui.colored_label(ERROR_FG, e);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Delete").color(ERROR_FG)).clicked() {
-                            choice = Some(true);
+                        if error.is_none() {
+                            if ui.button("Delete").clicked() {
+                                choice = Some(1);
+                            }
+                        } else if ui.button(RichText::new("Delete for Good").color(ERROR_FG)).on_hover_text("Can't be undone").clicked() {
+                            choice = Some(2);
                         }
                         if ui.button("Cancel").clicked() {
-                            choice = Some(false);
+                            choice = Some(0);
                         }
                     });
                 });
                 match choice {
-                    Some(true) => {
-                        if let Err(e) = self.delete_entry(&path) {
+                    Some(n @ 1..=2) => {
+                        if let Err(e) = self.delete_entry(&path, n == 2) {
                             error = Some(e);
                             next = Some(Dialog::Delete { path, error });
                         }
                     }
-                    Some(false) => {}
+                    Some(_) => {}
                     None if modal.should_close() => {}
                     None => next = Some(Dialog::Delete { path, error }),
                 }
@@ -2005,6 +2422,159 @@ impl Supreme {
                 }
             }
 
+            Dialog::DiskChanged { doc_id, saving, close_after } => {
+                let Some(index) = self.index_of(doc_id) else { return };
+                let name = self.docs[index].name();
+                let mut choice = None;
+                let modal = egui::Modal::new("disk_changed".into()).show(ctx, |ui| {
+                    ui.heading(format!("{name} changed on disk"));
+                    if saving {
+                        ui.label("Another program changed the file since you opened it. Saving now replaces its changes with yours.");
+                    } else {
+                        ui.label("Another program changed the file, and this tab has unsaved edits.");
+                    }
+                    ui.horizontal(|ui| {
+                        if saving && ui.button("Save Anyway").clicked() {
+                            choice = Some(0);
+                        }
+                        if ui.button("Reload From Disk").on_hover_text("Your unsaved edits are lost").clicked() {
+                            choice = Some(1);
+                        }
+                        let keep = if saving { "Cancel" } else { "Keep My Version" };
+                        if ui.button(keep).clicked() {
+                            choice = Some(2);
+                        }
+                    });
+                });
+                match choice {
+                    Some(0) => {
+                        self.docs[index].accept_disk();
+                        self.write(index, close_after);
+                    }
+                    Some(1) => {
+                        let doc = &mut self.docs[index];
+                        match doc.reload() {
+                            Ok(()) => {
+                                doc.language = self.syntaxes.detect(doc.path.as_deref(), &doc.text, doc.forced.as_deref());
+                                self.info(format!("Reloaded {name}"));
+                            }
+                            Err(e) => self.error(format!("Can't reload {name}: {e}")),
+                        }
+                    }
+                    Some(_) if !saving => self.docs[index].accept_disk(),
+                    Some(_) => {}
+                    None if modal.should_close() => {
+                        if !saving {
+                            self.docs[index].accept_disk();
+                        }
+                    }
+                    None => next = Some(Dialog::DiskChanged { doc_id, saving, close_after }),
+                }
+            }
+
+            Dialog::LastRun { crash, found } => {
+                let mut choice = None;
+                let modal = egui::Modal::new("last_run".into()).show(ctx, |ui| {
+                    ui.set_max_width(520.0);
+                    if let Some(log) = &crash {
+                        ui.heading("Supreme crashed last time");
+                        ui.label("What happened is in the crash log. Opening an issue with it helps fix the cause.");
+                        ui.label(RichText::new(log.display().to_string()).weak().small());
+                        if ui.button("Open Crash Log").clicked() {
+                            choice = Some(2);
+                        }
+                    }
+                    if let Some(f) = &found {
+                        if crash.is_some() {
+                            ui.separator();
+                        }
+                        let n = f.files.len();
+                        ui.heading(if n == 1 { "1 unsaved file was recovered".to_owned() } else { format!("{n} unsaved files were recovered") });
+                        ui.label("Supreme closed without saving them. Restore opens each as an unsaved tab.");
+                        let names: Vec<String> = f
+                            .files
+                            .iter()
+                            .map(|s| s.path.as_ref().map_or_else(|| "untitled".to_owned(), |p| p.display().to_string()))
+                            .collect();
+                        ui.label(RichText::new(names.join("\n")).small());
+                        ui.horizontal(|ui| {
+                            if ui.button("Restore").clicked() {
+                                choice = Some(0);
+                            }
+                            if ui.button(RichText::new("Discard").color(ERROR_FG)).clicked() {
+                                choice = Some(1);
+                            }
+                        });
+                    } else if ui.button("OK").clicked() {
+                        choice = Some(3);
+                    }
+                });
+                match choice {
+                    Some(0) => {
+                        if let Some(f) = found {
+                            self.restore(f.files);
+                            // Copy them into this session before dropping the old ones.
+                            match self.recovery.snapshot(&self.docs) {
+                                Ok(()) => recovery::discard(&f.sessions),
+                                Err(e) => self.error(e),
+                            }
+                        }
+                    }
+                    Some(1) => {
+                        if let Some(f) = &found {
+                            recovery::discard(&f.sessions);
+                        }
+                    }
+                    Some(2) => {
+                        if let Some(log) = &crash {
+                            self.open_file(log);
+                        }
+                        // The crash log is shown; the recovered files still need an answer.
+                        if found.is_some() {
+                            next = Some(Dialog::LastRun { crash: None, found });
+                        }
+                    }
+                    Some(_) => {}
+                    // Closing without a choice keeps the recovered files for next time.
+                    None if modal.should_close() => {}
+                    None => next = Some(Dialog::LastRun { crash, found }),
+                }
+            }
+
+            Dialog::ReplaceInFolder { files, matches, truncated } => {
+                let mut choice = None;
+                let (query, with) = self.find.as_ref().map(|b| (b.results.query.text.clone(), b.replace.clone())).unwrap_or_default();
+                let modal = egui::Modal::new("replace_in_folder".into()).show(ctx, |ui| {
+                    ui.set_max_width(560.0);
+                    let f = if files.len() == 1 { "file" } else { "files" };
+                    ui.heading(format!("Replace {matches} matches in {} {f}?", files.len()));
+                    ui.label(format!("\"{query}\" becomes \"{with}\"."));
+                    ui.label("Each file opens in a tab with the change made but not saved: check it, then File → Save All, or close a tab without saving to drop its change.");
+                    if truncated {
+                        ui.colored_label(ERROR_FG, "The search stopped at its limit: files past it are not changed.");
+                    }
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        for p in &files {
+                            ui.label(RichText::new(p.display().to_string()).small());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Replace").clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            choice = Some(false);
+                        }
+                    });
+                });
+                match choice {
+                    Some(true) => self.replace_in_folder(&files),
+                    Some(false) => {}
+                    None if modal.should_close() => {}
+                    None => next = Some(Dialog::ReplaceInFolder { files, matches, truncated }),
+                }
+            }
+
             Dialog::ConfirmQuit { error } => {
                 let dirty: Vec<String> = self.docs.iter().filter(|d| d.is_dirty()).map(|d| d.name()).collect();
                 let busy = self.busy_terminals();
@@ -2115,24 +2685,26 @@ impl eframe::App for Supreme {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
-        if let Some(rx) = &self.folder_pick {
-            match rx.try_recv() {
-                Ok(Some(path)) => {
-                    self.folder_pick = None;
-                    if path.is_dir() {
-                        self.add_folder(&path);
-                    }
-                }
-                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.folder_pick = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-        }
+        self.poll_pick(ctx);
 
         if self.watch.changed() {
             self.reload(ctx, false);
         }
+
+        // Files changed by other programs: all of them when the window comes
+        // back into focus, the active one every two seconds.
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if focused && !self.focused {
+            self.check_disk(None);
+        } else if focused && Instant::now() >= self.next_disk_check {
+            if let Some(i) = self.active.filter(|_| self.shown_term.is_none()) {
+                self.check_disk(Some(i));
+            }
+        }
+        if Instant::now() >= self.next_disk_check {
+            self.next_disk_check = Instant::now() + Duration::from_secs(2);
+        }
+        self.focused = focused;
         ctx.request_repaint_after(Duration::from_secs(1));
 
         let now = Instant::now();
@@ -2168,6 +2740,20 @@ impl eframe::App for Supreme {
         }
         self.dialogs(ctx);
         self.update_title(ctx);
+        // Every few seconds: copies of unsaved buffers, and the open tabs.
+        if let Some(e) = self.recovery.tick(&self.docs) {
+            self.error(e);
+        }
+        if self.recovery.ticked() {
+            self.save_session();
+        }
+    }
+
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // A normal close: the user already saved or dropped every change.
+        self.recovery.clear();
+        self.save_session();
     }
 }
 
@@ -2314,6 +2900,16 @@ fn char_at(text: &str, line: usize, column: usize) -> usize {
     text.chars().count()
 }
 
+/// What the platform calls its trash; `moved` gives the verb for a message.
+fn trash_word(moved: bool) -> &'static str {
+    match (cfg!(windows), moved) {
+        (true, false) => "Recycle Bin",
+        (true, true) => "Moved to the Recycle Bin:",
+        (false, false) => "Trash",
+        (false, true) => "Moved to the Trash:",
+    }
+}
+
 fn editor_id(doc_id: u64) -> egui::Id {
     egui::Id::new(("editor", doc_id))
 }
@@ -2331,25 +2927,6 @@ fn format_shortcut(sc: &KeyboardShortcut) -> String {
 
 fn first_line(text: &str) -> &str {
     text.split('\n').next().unwrap_or("")
-}
-
-/// Asks Finder for a folder (blocks: call it off the UI thread). `None` when
-/// cancelled.
-fn pick_folder_macos() -> Option<PathBuf> {
-    let out = std::process::Command::new("osascript")
-        // `activate` brings osascript's panel in front of the Supreme window.
-        .args(["-e", "activate", "-e", "POSIX path of (choose folder with prompt \"Add Folder\")"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    // Only the line break goes: a folder name may end in a space. The path
-    // ends in `/`, which `/` itself keeps.
-    let out = String::from_utf8_lossy(&out.stdout);
-    let path = out.trim_end_matches(['\n', '\r']);
-    let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
-    (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
 /// The user's home folder: `HOME`, or on Windows (which doesn't set it) `USERPROFILE`.
@@ -2385,6 +2962,91 @@ fn expand(input: &str, base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One editor frame, headless: the gutter and the TextEdit with the
+    /// highlighting layouter, as `editor_area` draws them. Returns its time
+    /// and whether the highlighting is complete.
+    fn editor_frame(ctx: &egui::Context, syntaxes: &Syntaxes, cache: &mut highlight::Cache, text: &mut String, events: Vec<egui::Event>) -> (Duration, bool) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let t = Instant::now();
+        let mut done = true;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let font = FontId::monospace(14.0);
+                let colour = text.len() <= highlight::MAX_BYTES;
+                let mut layouter = |ui: &egui::Ui, text: &str, _wrap: f32| {
+                    let job = if colour {
+                        done = cache.update(syntaxes, "Rust", text, HIGHLIGHT_BUDGET);
+                        cache.layout(text, &font, Color32::WHITE)
+                    } else {
+                        LayoutJob::simple(text.to_owned(), font.clone(), Color32::WHITE, f32::INFINITY)
+                    };
+                    ui.fonts(|f| f.layout_job(job))
+                };
+                egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        let lines = text.split('\n').count();
+                        let width = lines.to_string().len();
+                        let gutter: Vec<String> = (1..=lines).map(|n| format!("{n:>width$}")).collect();
+                        ui.add(egui::Label::new(RichText::new(gutter.join("\n")).font(font.clone())).selectable(false));
+                        let id = egui::Id::new("bench-editor");
+                        ui.memory_mut(|m| m.request_focus(id));
+                        egui::TextEdit::multiline(text).id(id).code_editor().desired_width(f32::INFINITY).layouter(&mut layouter).show(ui);
+                    });
+                });
+            });
+        });
+        (t.elapsed(), done)
+    }
+
+    /// How editing slows down with file size. Memory grows fast with size
+    /// (8 MB once took 5 GB and thrashed a 6 GB WSL), so run it capped:
+    /// systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 \
+    ///     cargo test --release -- --ignored --nocapture large_file_timing
+    #[test]
+    #[ignore]
+    fn large_file_timing() {
+        let syntaxes = Syntaxes::load(Some(Path::new("/nonexistent-supreme-config")));
+        let unit = "    let value = config.get(\"name\").map(|s| s.to_owned()); // note\n";
+        // Past 4 MB a key takes seconds; the trend is clear by then.
+        for mb in [0.25_f64, 0.5, 1.0, 2.0] {
+            let mut text = unit.repeat((mb * 1_000_000.0) as usize / unit.len());
+            let ctx = egui::Context::default();
+            let mut cache = highlight::Cache::default();
+            let mut first = Duration::ZERO;
+            // Until the highlighting has caught up (8 ms a frame).
+            let mut frames = 0;
+            let start = Instant::now();
+            for _ in 0..200 {
+                let (t, done) = editor_frame(&ctx, &syntaxes, &mut cache, &mut text, Vec::new());
+                if frames == 0 {
+                    first = t;
+                }
+                frames += 1;
+                if done || start.elapsed() > Duration::from_secs(20) {
+                    break;
+                }
+            }
+            let mut typing = Vec::new();
+            for c in "abcdefghij".chars() {
+                typing.push(editor_frame(&ctx, &syntaxes, &mut cache, &mut text, vec![egui::Event::Text(c.to_string())]).0);
+            }
+            let idle = editor_frame(&ctx, &syntaxes, &mut cache, &mut text, Vec::new()).0;
+            typing.sort();
+            println!(
+                "{mb:>4} MB, {:>7} lines: first frame {:>6.0} ms, {frames:>4} frames to highlight, typing median {:>6.1} ms / max {:>6.1} ms, idle frame {:>6.1} ms",
+                text.lines().count(),
+                first.as_secs_f64() * 1e3,
+                typing[typing.len() / 2].as_secs_f64() * 1e3,
+                typing[typing.len() - 1].as_secs_f64() * 1e3,
+                idle.as_secs_f64() * 1e3,
+            );
+        }
+    }
 
     #[test]
     fn expand_paths() {

@@ -2,6 +2,7 @@
 //! Plain searches are escaped regexes, so both kinds share one code path.
 //! Positions are byte offsets here; the app converts to chars for egui.
 
+use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -111,8 +112,10 @@ pub enum Progress {
 }
 
 /// Searches every text file under `root` on a background thread, sending
-/// hits as each file is done. Set `cancel` to stop early.
-pub fn search_folder(root: PathBuf, re: Regex, cancel: Arc<AtomicBool>, tx: Sender<Progress>) {
+/// hits as each file is done. Set `cancel` to stop early. A file in
+/// `buffers` (open in a tab) is searched as it is there, unsaved edits
+/// included, not as it is on disk.
+pub fn search_folder(root: PathBuf, re: Regex, cancel: Arc<AtomicBool>, tx: Sender<Progress>, buffers: HashMap<PathBuf, String>) {
     std::thread::spawn(move || {
         let mut files = 0;
         let mut total = 0;
@@ -134,7 +137,10 @@ pub fn search_folder(root: PathBuf, re: Regex, cancel: Arc<AtomicBool>, tx: Send
                         subdirs.push(path);
                     }
                 } else if kind.is_file() {
-                    let hits = search_file(&path, &re, MAX_MATCHES - total);
+                    let hits = match buffers.get(&path) {
+                        Some(text) => search_text(&path, text, &re, MAX_MATCHES - total),
+                        None => search_file(&path, &re, MAX_MATCHES - total),
+                    };
                     files += 1;
                     if !hits.is_empty() {
                         total += hits.len();
@@ -159,14 +165,18 @@ fn search_file(path: &Path, re: &Regex, limit: usize) -> Vec<Hit> {
         return Vec::new();
     }
     let Ok(bytes) = fs::read(path) else { return Vec::new() };
-    if bytes[..bytes.len().min(8192)].contains(&0) {
-        return Vec::new();
+    // Decoded as a tab would be, so positions match the text a tab shows.
+    match crate::fileio::decode(&bytes) {
+        Ok(d) => search_text(path, &d.text, re, limit),
+        Err(_) => Vec::new(),
     }
-    let Ok(text) = String::from_utf8(bytes) else { return Vec::new() };
+}
+
+fn search_text(path: &Path, text: &str, re: &Regex, limit: usize) -> Vec<Hit> {
     let mut hits = Vec::new();
     let mut line_starts = vec![0];
     line_starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-    for m in re.find_iter(&text).filter(|m| !m.range().is_empty()).take(limit) {
+    for m in re.find_iter(text).filter(|m| !m.range().is_empty()).take(limit) {
         let line = line_starts.partition_point(|&s| s <= m.start()) - 1;
         let start = line_starts[line];
         let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
@@ -266,8 +276,11 @@ mod tests {
         let long = format!("{}needle{}", "x".repeat(500), "y".repeat(500));
         fs::write(dir.join("long.txt"), &long).unwrap();
 
+        // An open tab's unsaved text is searched instead of the file.
+        let buffers = HashMap::from([(dir.join("b.txt"), "a needle, not saved yet\n".to_owned())]);
+        fs::write(dir.join("latin1.txt"), b"caf\xE9\r\nneedle\r\n").unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        search_folder(dir.clone(), q("needle", true, false).compile().unwrap(), Arc::default(), tx);
+        search_folder(dir.clone(), q("needle", true, false).compile().unwrap(), Arc::default(), tx, buffers);
         let mut hits = Vec::new();
         let files = loop {
             match rx.recv().unwrap() {
@@ -278,10 +291,10 @@ mod tests {
                 }
             }
         };
-        assert_eq!(files, 4, "a.rs, b.txt, bin.dat, long.txt; .git skipped");
+        assert_eq!(files, 5, "a.rs, b.txt, bin.dat, latin1.txt, long.txt; .git skipped");
         let names: Vec<String> = hits.iter().map(|h| format!("{}:{}", h.path.file_name().unwrap().to_string_lossy(), h.line + 1)).collect();
-        assert_eq!(names, ["long.txt:1", "a.rs:1", "a.rs:2"], "files first, then subfolders");
-        let long_hit = &hits[0];
+        assert_eq!(names, ["b.txt:1", "latin1.txt:2", "long.txt:1", "a.rs:1", "a.rs:2"], "files first, then subfolders");
+        let long_hit = &hits[2];
         assert!(long_hit.preview.len() <= 200);
         assert_eq!(&long_hit.preview[long_hit.start..long_hit.end], "needle");
         fs::remove_dir_all(&dir).unwrap();

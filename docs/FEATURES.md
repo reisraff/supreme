@@ -36,13 +36,31 @@ sup -a README.md
 - The WSL launcher turns paths into Windows paths (`\\wsl.localhost\…`) and
   starts the editor in the background, so the shell stays free. Set
   `SUPREME_EXE` to run a different binary; a Linux binary gets Linux paths.
-- **File → Add Folder** (Ctrl+O) and **Save As** take a typed path; `~` works.
+- **File → Open File** (Ctrl+Shift+O), **Add Folder** (Ctrl+O) and **Save As**
+  use the system's own dialogs. On Linux they go through the desktop portal
+  (`xdg-desktop-portal`); where there is none, such as WSLg, Add Folder and Save
+  As ask for a typed path instead (`~` works). **File: Add Folder (Type Path)…**
+  and **File: Save As (Type Path)…** in the palette always do.
+- **Supreme remembers what was open:** the file tabs, the active one and each
+  cursor come back on the next start (files that are gone are skipped). Started
+  without paths, it also shows the sidebar folders from last time.
+- Files in UTF-8 (with or without a BOM), UTF-16 (with a BOM) and Windows-1252
+  ("Latin-1") open, and save in the encoding they came in; the status bar shows
+  any encoding other than UTF-8. **File: Convert to UTF-8** in the palette (or a
+  click on the encoding) changes it. Binary files (with NUL bytes) refuse to
+  open.
+- Files over 1 MB open read-only with a note above them, because each key
+  would lay out the whole file again (about 200 ms at 1 MB). **Edit Anyway**
+  in the note makes them editable.
 
 ## Sidebar
 
 - Shows one or more folders. Folders are listed first, and `.git` is hidden.
 - Right-click a file or folder for **New File**, **New Folder**, **Delete**,
   **Refresh Folder**, **Find in Folder** and **Open Terminal Here**.
+- **Delete** moves the file or folder to the Recycle Bin (Windows) or Trash
+  (macOS, Linux), where it can be restored. Where that isn't possible (some
+  network or WSL paths), the dialog says why and offers **Delete for Good**.
 - Right-click a top folder to remove it from the sidebar.
 - Right-click the empty space below the folders for **Add Folder to
   Workspace…**, the same as **File → Add Folder** (Ctrl+O).
@@ -70,7 +88,14 @@ sup -a README.md
   Enter replaces the current match and moves on.
 
 **Find in Folder:** right-click a folder to search every text file under it.
-Click a result to open the file at the match.
+Click a result to open the file at the match. Files open in tabs are searched
+as they are there, unsaved changes included.
+
+**Replace in Folder:** after a search, click **Replace…** and type the
+replacement; each result shows what it becomes. **Replace All in Folder…**
+asks first, then opens every file found in a tab with the change made but not
+saved. Check them, then **File → Save All** (Ctrl+Alt+S), or close a tab
+without saving to drop its change.
 
 ## Multiple cursors
 
@@ -83,11 +108,30 @@ Click a result to open the file at the match.
 
 ## Saving
 
-- Save (Ctrl+S) and Save As (Ctrl+Shift+S).
+- Save (Ctrl+S), Save As (Ctrl+Shift+S) and Save All (Ctrl+Alt+S).
+- **A save never leaves a broken file:** the text is written to a temporary
+  file next to the original, flushed to disk, then renamed over it. A crash, a
+  full disk or a power cut leaves the old file or the new one, never a mix. The
+  file keeps its permissions, and a symlink keeps pointing where it did.
+- **Line endings stay as they were:** a file with Windows line endings (CRLF)
+  is edited with plain line breaks and written back with CRLF (the status bar
+  shows `CRLF`). A file with mixed endings is saved exactly as it is.
+- **Changes by other programs:** when the window gets focus again (and every
+  two seconds for the current tab), Supreme checks whether open files changed
+  on disk, after a `git checkout` or a formatter run, say. A tab without edits
+  reloads at once; a tab with edits asks whether to reload or keep your
+  version. Saving over a file that changed since asks before writing.
 - Unsaved tabs show a `•`, and the window title a `●`. The mark clears if you
   undo back to the saved text.
 - **No lost work:** Supreme asks before closing a tab or quitting with unsaved
   changes, and before quitting while a terminal is running a command.
+- **Recovery after a crash:** every 5 seconds, tabs with unsaved changes are
+  copied to `recovery/` in the config folder. If Supreme crashes, is killed or
+  the computer shuts down, the next start offers to restore them as unsaved
+  tabs. A normal quit removes the copies.
+- **Crash log:** if Supreme crashes, the error and where it happened go to
+  `crash.log` in the config folder, and the next start says so with a button to
+  open it. Please attach it to an issue.
 
 ## Syntax highlighting and languages
 
@@ -223,6 +267,8 @@ too, without those marks.
 ## Status bar
 
 - The file path, save and error messages, and the cursor's line and column.
+- `CRLF` for files with Windows line endings, and the encoding when it isn't
+  UTF-8 (click it to convert).
 - The language and how it was chosen: `PHP · file name`, `Python · guessed`,
   `Markdown · set by you`. Click it to change the language.
 - With a terminal showing: the session name, the program and the size in
@@ -235,8 +281,10 @@ too, without those marks.
 |------|--------|
 | Ctrl+N | New file |
 | Ctrl+O | Add folder |
+| Ctrl+Shift+O | Open file |
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save as |
+| Ctrl+Alt+S | Save all |
 | Ctrl+W | Close tab (or middle-click the tab) |
 | Ctrl+PageDown / Ctrl+PageUp | Next / previous tab |
 | Ctrl+Q | Quit |
@@ -276,7 +324,8 @@ status bar (click it for the list), and the rest still applies.
 | `detect.toml` | Your own rules for guessing a language from text; can add to, replace or turn off the built-in ones |
 | `terminal.toml` | The program new terminals run (`shell`), its `args`, and whether bash/zsh gets Supreme's hooks (`integration`) |
 | `syntaxes/` | Extra `.sublime-syntax` grammars, e.g. copied from a Sublime package |
-| `state.toml` | Written by Supreme: font size, the languages you set by hand per file, and the terminal sessions |
+| `state.toml` | Written by Supreme: font size, the languages you set by hand per file, the terminal sessions, and the open files and folders |
+| `recovery/`, `crash.log` | Written by Supreme: copies of unsaved tabs (see [Saving](#saving)) and the crash log |
 
 A `theme.toml` example:
 
@@ -300,22 +349,25 @@ Terminals use the theme's background, text, caret and selection colours.
 
 ## Known limits
 
-- UTF-8 text files only; other files refuse to open.
-- Add Folder and Save As take a typed path (`~` works). There is no native
-  file dialog yet.
-- Open files don't come back after a restart yet (terminal sessions do).
-- Find in Folder can't replace. It reads the files on disk, so unsaved changes
-  aren't searched. It skips `.git`, binary files and files over 4 MB, and stops
-  at 10,000 matches.
-- Delete in the sidebar deletes for good; nothing goes to the Recycle Bin or
-  Trash.
+- Encodings: UTF-8, UTF-16 with a BOM and Windows-1252. Other 8-bit encodings
+  (Latin-2, Shift-JIS…) open as Windows-1252, so some characters look wrong;
+  UTF-16 without a BOM refuses to open.
+- Find in Folder skips `.git`, binary files and files over 4 MB, and stops at
+  10,000 matches; Replace in Folder changes only the files it found.
+- Untitled tabs don't come back after a restart unless Supreme crashed (then
+  recovery offers them).
 - With several cursors, undo (Ctrl+Z) goes back to one cursor first, and text
   from an input method or a dead key (Option+E, then E) appears only once it is
   complete, with no preview while you compose it.
-- Very large files (several MB) get slow to edit; files over 2 MB are shown
-  without colours.
-- Bold in themes isn't shown: the editor font has no bold style. Background
-  colours of individual scopes aren't shown either.
+- Large files are slow to edit, because egui lays out the whole text on every
+  key: about 60 ms at 0.5 MB and 200 ms at 1 MB. Files over 1 MB open
+  read-only (Edit Anyway lifts it); files over 2 MB are shown without colours.
+- Background colours of individual scopes aren't shown.
+- Chinese, Japanese, Korean and emoji come from a system font: Microsoft YaHei,
+  Yu Gothic, Malgun Gothic and Segoe UI Emoji on Windows; PingFang, Hiragino
+  and Apple SD Gothic Neo on macOS; Noto Sans CJK, WenQuanYi or Droid Sans
+  Fallback, and Noto Emoji or Symbola, on Linux (install one if CJK shows as
+  boxes). Emoji draw in one colour: egui can't draw colour emoji fonts.
 - Themes in Sublime's newer `.sublime-color-scheme` format can't be used as a
   base; `.tmTheme` files can.
 - Guessing needs at least 3 non-empty lines and only reads the first 20 KB.
@@ -330,9 +382,6 @@ Terminals use the theme's background, text, caret and selection colours.
     each terminal's shell and console host end with it. Programs that leave the
     terminal on purpose keep running: a tmux server (and everything in its
     panes), or a Windows app started from the shell.
-  - There is no font fallback: Chinese, Japanese, Korean and emoji show as
-    boxes. Box drawing, arrows and accents are fine.
-  - Bold text draws in the normal weight.
   - On macOS, Option with a letter, digit or punctuation types its symbol
     (`~ @ [ {`, accents) instead of acting as Meta, so Option+B / Option+F
     don't move by word in the shell. With arrows, Backspace or Enter it still

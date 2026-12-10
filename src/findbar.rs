@@ -1,6 +1,7 @@
 //! The find panel at the bottom: find (Ctrl+F), find and replace
 //! (Ctrl+Shift+F) in the active tab, or search a whole folder.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +23,8 @@ pub enum BarAction {
     ReplaceNext,
     ReplaceAll,
     SearchFolder,
+    /// Replace every match the folder search found (after a confirmation).
+    ReplaceInFolder,
     /// Open a folder-search hit by its index.
     OpenHit(usize),
     Close,
@@ -60,6 +63,23 @@ pub struct Results {
     cancel: Arc<AtomicBool>,
     /// What the shown results were searched for.
     pub searched: Option<(PathBuf, String)>,
+    /// The search's regex, for previews and replacing.
+    pub regex: Option<Regex>,
+    /// The query the results are for.
+    pub query: Query,
+}
+
+impl Results {
+    /// Files with hits, in order.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = Vec::new();
+        for h in &self.hits {
+            if files.last() != Some(&h.path) {
+                files.push(h.path.clone());
+            }
+        }
+        files
+    }
 }
 
 impl FindBar {
@@ -119,7 +139,8 @@ impl FindBar {
         }
     }
 
-    pub fn start_folder_search(&mut self) {
+    /// `buffers`: open tabs' text by path, searched instead of their files.
+    pub fn start_folder_search(&mut self, buffers: HashMap<PathBuf, String>) {
         let Some(folder) = self.folder.clone() else { return };
         self.results.cancel.store(true, Ordering::Relaxed);
         self.results = Results::default();
@@ -130,8 +151,10 @@ impl FindBar {
             Ok(re) => {
                 self.error = None;
                 let (tx, rx) = mpsc::channel();
-                find::search_folder(folder.clone(), re, self.results.cancel.clone(), tx);
+                find::search_folder(folder.clone(), re.clone(), self.results.cancel.clone(), tx, buffers);
                 self.results.rx = Some(rx);
+                self.results.regex = Some(re);
+                self.results.query = self.query.clone();
                 self.results.searched = Some((folder, self.query.text.clone()));
             }
             Err(e) => self.error = Some(e),
@@ -194,7 +217,7 @@ impl FindBar {
                     self.focus = Some(Focus::Query);
                 }
             }
-            if self.show_replace && self.folder.is_none() {
+            if self.show_replace {
                 // Tab goes to the replace field, not to the next button.
                 ui.memory_mut(|m| m.set_focus_lock_filter(input.id, egui::EventFilter { tab: true, ..Default::default() }));
                 if input.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
@@ -206,6 +229,12 @@ impl FindBar {
                 ui.label(RichText::new(format!("in {name}/")).strong()).on_hover_text(folder.display().to_string());
                 if ui.button("Find").clicked() {
                     actions.push(BarAction::SearchFolder);
+                }
+                if ui.selectable_label(self.show_replace, "Replace…").on_hover_text("Replace in every file found").clicked() {
+                    self.show_replace = !self.show_replace;
+                    if self.show_replace {
+                        self.focus = Some(Focus::Replace);
+                    }
                 }
             } else {
                 if ui.button("Find Prev").on_hover_text("Shift+Enter").clicked() {
@@ -225,6 +254,27 @@ impl FindBar {
                 }
             });
         });
+
+        if self.show_replace && self.folder.is_some() {
+            ui.horizontal(|ui| {
+                ui.scope_builder(egui::UiBuilder::new().invisible(), |ui| {
+                    let (mut case, mut regex) = (self.query.case_sensitive, self.query.regex);
+                    toggle(ui, &mut case, "Aa", "");
+                    toggle(ui, &mut regex, ".*", "");
+                });
+                let input = ui.add(egui::TextEdit::singleline(&mut self.replace).desired_width(field_width).hint_text("Replace with"));
+                self.handle_focus(ui, &input, Focus::Replace);
+                escaped |= escape && input.lost_focus();
+                let ready = self.results.done.is_some() && !self.results.hits.is_empty() && self.results.query == self.query;
+                let hover = if ready { "Shows what changes first" } else { "Search first (Enter in the find box)" };
+                if ui.add_enabled(ready, egui::Button::new("Replace All in Folder…")).on_hover_text(hover).on_disabled_hover_text(hover).clicked() {
+                    actions.push(BarAction::ReplaceInFolder);
+                }
+                if self.query.regex {
+                    ui.label(RichText::new("$1, ${name}: groups").weak().small());
+                }
+            });
+        }
 
         if self.show_replace && self.folder.is_none() {
             ui.horizontal(|ui| {
@@ -327,6 +377,9 @@ impl FindBar {
             rows.push(Some(i));
         }
         let hits = &r.hits;
+        // With a replacement typed, each hit shows what it would become.
+        let preview = r.regex.as_ref().filter(|_| self.show_replace && r.query == self.query);
+        let (query, with) = (&r.query, &self.replace);
         egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show_rows(ui, row_h, rows.len(), |ui, range| {
             for row in range {
                 match rows[row] {
@@ -344,7 +397,17 @@ impl FindBar {
                         strong.background = Color32::from_rgba_unmultiplied(0xff, 0xd2, 0x7a, 0x30);
                         job.append(&format!("{:>6}: ", hit.line + 1), 0.0, TextFormat::simple(font.clone(), Color32::GRAY));
                         job.append(&hit.preview[..hit.start], 0.0, plain.clone());
-                        job.append(&hit.preview[hit.start..hit.end], 0.0, strong);
+                        if let Some(re) = preview {
+                            let mut old = TextFormat::simple(font.clone(), Color32::from_rgb(0xff, 0x90, 0x90));
+                            old.strikethrough = egui::Stroke::new(1.0_f32, Color32::from_rgb(0xff, 0x90, 0x90));
+                            let mut new = TextFormat::simple(font.clone(), Color32::from_rgb(0x82, 0xe0, 0xaa));
+                            new.background = Color32::from_rgba_unmultiplied(0x82, 0xe0, 0xaa, 0x30);
+                            job.append(&hit.preview[hit.start..hit.end], 0.0, old);
+                            let replaced = query.replacement(re, &hit.preview, &(hit.start..hit.end), with);
+                            job.append(&replaced, 0.0, new);
+                        } else {
+                            job.append(&hit.preview[hit.start..hit.end], 0.0, strong);
+                        }
                         job.append(&hit.preview[hit.end..], 0.0, plain);
                         let label = egui::Label::new(job).sense(egui::Sense::click()).truncate();
                         if ui.add(label).on_hover_text("Click to open").clicked() {

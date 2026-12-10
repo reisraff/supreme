@@ -6,7 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::cursors::{Multi, Sel};
+use crate::fileio::{self, Encoding, Eol, Stamp};
 use crate::highlight;
+
+/// Files bigger than this open read-only: egui lays out the whole text again
+/// on every edit, which takes about 150 ms a key at 1 MB and grows from
+/// there (`app::tests::large_file_timing`).
+pub const READ_ONLY_ABOVE: usize = 1024 * 1024;
 
 /// One open buffer: a file on disk or an untitled scratch buffer.
 pub struct Document {
@@ -14,6 +20,14 @@ pub struct Document {
     pub path: Option<PathBuf>,
     pub text: String,
     saved_hash: u64,
+    /// How the file was encoded; it is saved the same way.
+    pub encoding: Encoding,
+    /// The file's line endings; CRLF files are edited with `\n` and saved with `\r\n`.
+    pub eol: Eol,
+    /// The file on disk as last read or written, to notice outside changes.
+    pub disk: Option<Stamp>,
+    /// Shown but not editable (a large file), until "Edit Anyway".
+    pub read_only: bool,
     /// Cursor position, 1-based, as shown in the status bar.
     pub line: usize,
     pub column: usize,
@@ -44,6 +58,10 @@ impl Document {
             path: None,
             text: String::new(),
             saved_hash: hash(""),
+            encoding: Encoding::Utf8,
+            eol: Eol::Lf,
+            disk: None,
+            read_only: false,
             line: 1,
             column: 1,
             fresh: true,
@@ -65,11 +83,60 @@ impl Document {
     }
 
     pub fn open(id: u64, path: &Path) -> io::Result<Self> {
-        let bytes = fs::read(path)?;
-        let text = String::from_utf8(bytes).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "not a UTF-8 text file")
-        })?;
-        Ok(Self { path: Some(path.to_path_buf()), saved_hash: hash(&text), text, ..Self::untitled(id) })
+        let disk = fileio::stamp(path);
+        let d = fileio::decode(&fs::read(path)?)?;
+        Ok(Self {
+            path: Some(path.to_path_buf()),
+            read_only: d.text.len() > READ_ONLY_ABOVE,
+            saved_hash: hash(&d.text),
+            text: d.text,
+            encoding: d.encoding,
+            eol: d.eol,
+            disk,
+            ..Self::untitled(id)
+        })
+    }
+
+    /// Reads the file again, replacing the text; the cursor stays where it
+    /// was as far as the new text allows.
+    pub fn reload(&mut self) -> io::Result<()> {
+        let path = self.path.clone().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no path"))?;
+        let disk = fileio::stamp(&path);
+        let d = fileio::decode(&fs::read(&path)?)?;
+        self.saved_hash = hash(&d.text);
+        self.text = d.text;
+        self.encoding = d.encoding;
+        self.eol = d.eol;
+        self.disk = disk;
+        self.multi = None;
+        self.word_sel = None;
+        let at = self.cursor.min(self.text.chars().count());
+        self.select = Some(Sel::caret(at));
+        Ok(())
+    }
+
+    /// True when another program wrote or deleted the file since it was
+    /// opened or saved.
+    pub fn changed_on_disk(&self) -> bool {
+        match &self.path {
+            Some(p) => self.disk.is_some() && fileio::stamp(p) != self.disk,
+            None => false,
+        }
+    }
+
+    /// True when the file was opened from disk and is gone now.
+    pub fn deleted_on_disk(&self) -> bool {
+        self.disk.is_some() && self.path.as_deref().is_some_and(|p| fileio::stamp(p).is_none())
+    }
+
+    /// Treats the file on disk as seen: no more "changed" until it changes again.
+    pub fn accept_disk(&mut self) {
+        self.disk = self.path.as_deref().and_then(fileio::stamp);
+    }
+
+    /// Marks the buffer unsaved even if its text matches the file (recovered work).
+    pub fn mark_unsaved(&mut self) {
+        self.saved_hash = hash(&self.text).wrapping_add(1);
     }
 
     pub fn name(&self) -> String {
@@ -99,10 +166,14 @@ impl Document {
         self.save_as(&path)
     }
 
+    /// Writes the text in the file's encoding and line endings, replacing the
+    /// file in one step (see `fileio::write_atomic`).
     pub fn save_as(&mut self, path: &Path) -> io::Result<()> {
-        fs::write(path, &self.text)?;
+        let bytes = fileio::encode(&self.text, self.encoding, self.eol)?;
+        fileio::write_atomic(path, &bytes)?;
         self.path = Some(path.to_path_buf());
         self.saved_hash = hash(&self.text);
+        self.disk = fileio::stamp(path);
         Ok(())
     }
 
@@ -176,8 +247,26 @@ mod tests {
         assert!(!d.is_dirty());
         assert_eq!(fs::read_to_string(&path).unwrap(), "hello world");
 
-        fs::write(dir.join("bin"), [0xff, 0xfe, 0x00]).unwrap();
+        fs::write(dir.join("bin"), [0x89, b'P', 0x00, 0xff]).unwrap();
         assert!(Document::open(2, &dir.join("bin")).is_err());
+
+        // CRLF and Windows-1252 come back the way they were.
+        let win = dir.join("win.txt");
+        fs::write(&win, b"caf\xE9\r\nb\r\n").unwrap();
+        let mut w = Document::open(4, &win).unwrap();
+        assert_eq!(w.text, "café\nb\n");
+        w.text.push_str("c\n");
+        w.save().unwrap();
+        assert_eq!(fs::read(&win).unwrap(), b"caf\xE9\r\nb\r\nc\r\n");
+
+        // Another program writes the file: noticed, and a reload picks it up.
+        assert!(!w.changed_on_disk());
+        fs::write(&win, b"other\r\n").unwrap();
+        assert!(w.changed_on_disk());
+        w.reload().unwrap();
+        assert_eq!((w.text.as_str(), w.is_dirty(), w.changed_on_disk()), ("other\n", false, false));
+        fs::remove_file(&win).unwrap();
+        assert!(w.changed_on_disk() && w.deleted_on_disk());
 
         let mut u = Document::untitled(3);
         assert!(u.save().is_err());

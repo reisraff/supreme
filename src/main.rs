@@ -7,11 +7,15 @@ mod cursors;
 mod detect;
 mod document;
 mod editing;
+mod fileio;
 mod find;
 mod findbar;
+mod fonts;
 mod highlight;
 mod ipc;
 mod palette;
+mod pick;
+mod recovery;
 mod term;
 mod tree;
 
@@ -61,6 +65,7 @@ fn main() -> eframe::Result {
     if add && ipc::send(&paths) {
         return Ok(());
     }
+    recovery::install_panic_hook(config::dir());
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
