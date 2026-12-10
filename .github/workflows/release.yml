@@ -1,7 +1,8 @@
 # Releases come from Conventional Commits (feat:, fix:, …). On every push to
 # master, release-please opens or updates a release pull request with the next
 # version (0.1.0-beta.N) and its CHANGELOG.md entry. Merging that pull request
-# tags the release and publishes it as a pre-release; the macOS, Windows and
+# tags the release and publishes it (a full release, so GitHub shows it as
+# Latest, though the version stays 0.1.0-beta.N); the macOS, Windows and
 # Linux builds are then attached to it, each with its attestation.
 name: Release
 

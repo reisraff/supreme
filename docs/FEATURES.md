@@ -374,15 +374,19 @@ Five GitHub Actions workflows:
   [release-please](https://github.com/googleapis/release-please) on every push
   to `master`. It keeps a release pull request open with the next version
   (`0.1.0-beta.N`) and its `CHANGELOG.md` entry, built from the Conventional
-  Commit titles (`feat:`, `fix:`, …) merged since the last release. Merging
+  Commit titles merged since the last release (`feat:` and `fix:` start a
+  release; `docs:` and `ci:` are listed in it too). Merging
   that pull request bumps the version in `Cargo.toml`, `Cargo.lock`, the
   README and `.claude/CLAUDE.md`, tags `v0.1.0-beta.N`, publishes the
-  pre-release, and runs the three builds, which attach their attested files to
+  release, and runs the three builds, which attach their attested files to
   it under versioned names: `supreme-<version>-windows-x86_64.exe`,
   `supreme-<version>-linux-x86_64` (and `.tar.gz`) and
   `Supreme-<version>-macos.zip`. A last job adds `SHA256SUMS` and names the
   release `Supreme v<version>`. Renaming a file keeps its attestation, which
   names the file's SHA-256.
+  Releases are full releases, so GitHub shows the newest one as Latest, even
+  though the version stays `0.1.0-beta.N` until 0.1.0. To release without a
+  `feat:` or `fix:`, put `Release-As: <version>` in a merged commit's body.
 
 To install a build, download the artifact from the run, then check that
 GitHub built it from this repository before opening it. A download from the
