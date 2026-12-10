@@ -1,7 +1,7 @@
 # Cross-builds supreme.exe from master once CI has passed on it, or by hand
 # from the Actions tab on master, with the same script as scripts/install-wsl.sh
-# (zig, x86_64-pc-windows-gnu). The zip is uploaded as an artifact with a build
-# provenance attestation, then started on a Windows runner as a check:
+# (zig, x86_64-pc-windows-gnu). The zip is uploaded as an artifact, started on
+# a Windows runner, and only then given a build provenance attestation:
 #   gh attestation verify Supreme-windows.zip -R reisraff/supreme --source-ref refs/heads/master
 name: Windows build
 
@@ -32,10 +32,9 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,9 +57,6 @@ jobs:
           mkdir dist
           cp target/x86_64-pc-windows-gnu/release/supreme.exe dist/
           (cd dist && zip -q Supreme-windows.zip supreme.exe)
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/Supreme-windows.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Supreme-windows-${{ github.sha }}
@@ -69,7 +65,7 @@ jobs:
 
   run:
     # The exe starts on Windows and prints its version (a GUI exe still writes
-    # to a redirected stdout).
+    # to a redirected stdout). Nothing is attested until this passes.
     needs: build
     runs-on: windows-latest
     steps:
@@ -82,3 +78,20 @@ jobs:
           $v = & .\app\supreme.exe --version | Out-String
           Write-Output $v
           if ($LASTEXITCODE -ne 0 -or $v -notmatch '^supreme ') { exit 1 }
+
+  attest:
+    # The zip the Windows runner just started, byte for byte (the attestation
+    # names its SHA-256), attested only once it has run.
+    needs: run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Supreme-windows-${{ github.sha }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: Supreme-windows.zip

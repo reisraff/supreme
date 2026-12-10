@@ -356,27 +356,39 @@ and a random token to a per-user file (`%TEMP%` on Windows, `$XDG_RUNTIME_DIR`
 on Linux). `sup -a` reads that file, sends the token and paths, and exits. If
 no window answers, it opens a new one.
 
-### macOS builds
+### CI and builds
 
-Two GitHub Actions workflows:
+Four GitHub Actions workflows:
 
 - **CI** (`.github/workflows/ci.yml`) runs `cargo clippy -D warnings` and
   `cargo test` on Linux, macOS and Windows for every pull request and push to
   `master`, with Rust 1.84, the version the project builds with. A change that
   breaks the macOS or Windows build or its tests shows up here, without a Mac
   or a Windows machine.
-- **macOS build** (`.github/workflows/macos-build.yml`) runs once CI has passed
-  on a push to `master` (never for a pull request), or by hand from the
-  Actions tab, only on `master`. When two pushes land close together, only
-  the newer one is built. It runs `scripts/bundle-macos.sh --universal` (Apple Silicon and
-  Intel), checks the result, and uploads `Supreme-macos.zip` as an artifact
-  with a build provenance attestation.
+- **macOS build**, **Windows build** and **Linux build** (below) run once CI
+  has passed on a push to `master` (never for a pull request), or by hand from
+  the Actions tab, only on `master`. When two pushes land close together, only
+  the newer one is built. Each uploads its file as an artifact with a build
+  provenance attestation.
 
 To install a build, download the artifact from the run, then check that
 GitHub built it from this repository before opening it. A download from the
-browser is `Supreme-macos-<commit>.zip` with `Supreme-macos.zip` inside (GitHub
-zips artifacts again); `gh run download <run id> -R reisraff/supreme -n
-Supreme-macos-<commit>` saves the inner zip in the current folder.
+browser is the artifact name plus `.zip` (for example
+`Supreme-windows-<commit>.zip`) with the file below inside, because GitHub
+zips artifacts again. `gh run download <run id> -R reisraff/supreme -n
+<artifact name>` saves the inner file in the current folder.
+
+| Build | Artifact name | File inside |
+|-------|---------------|-------------|
+| macOS | `Supreme-macos-<commit>` | `Supreme-macos.zip` |
+| Windows | `Supreme-windows-<commit>` | `Supreme-windows.zip` |
+| Linux | `Supreme-linux-x86_64-<commit>` | `Supreme-linux-x86_64.tar.gz` |
+
+### macOS builds
+
+**macOS build** (`.github/workflows/macos-build.yml`) runs
+`scripts/bundle-macos.sh --universal` (Apple Silicon and Intel), checks the
+result, and uploads `Supreme-macos.zip`.
 
 ```bash
 gh attestation verify Supreme-macos.zip -R reisraff/supreme --source-ref refs/heads/master
@@ -391,13 +403,12 @@ until you allow it in System Settings → Privacy & Security).
 
 ### Windows builds
 
-**Windows build** (`.github/workflows/windows-build.yml`) follows the same
-rules as the macOS build: after CI passes on a push to `master`, or by hand on
-`master`, newest commit only. It runs `scripts/build-windows.sh` on Linux, the
-same zig cross-build as `scripts/install-wsl.sh`, checks that the result is a
-64-bit GUI exe, and uploads `Supreme-windows.zip` with a build provenance
-attestation. A second job then starts the exe on a Windows runner and checks
-that it prints its version.
+**Windows build** (`.github/workflows/windows-build.yml`) runs
+`scripts/build-windows.sh` on Linux, the same zig cross-build as
+`scripts/install-wsl.sh`, checks that the result is a 64-bit GUI exe, and
+uploads `Supreme-windows.zip`. A second job starts the exe on a Windows
+runner and checks that it prints its version; only then does a third job
+attest that same zip, so a build that doesn't start is never attested.
 
 ```powershell
 gh attestation verify Supreme-windows.zip -R reisraff/supreme --source-ref refs/heads/master
@@ -410,17 +421,17 @@ also links the `sup` launcher.
 
 ### Linux builds
 
-**Linux build** (`.github/workflows/linux-build.yml`) follows the same rules.
-It runs `scripts/build-linux.sh`, which builds with zig against glibc 2.17, so
+**Linux build** (`.github/workflows/linux-build.yml`) runs
+`scripts/build-linux.sh`, which builds with zig against glibc 2.17, so
 the one binary runs on any x86_64 distribution from about 2014 on, whatever
 the build machine's glibc. The workflow checks that the binary needs nothing
 newer than glibc 2.17 and prints its version, then uploads
-`Supreme-linux-x86_64.tar.gz` (the binary and `LICENSE`) with a build
-provenance attestation.
+`Supreme-linux-x86_64.tar.gz` (the binary and `LICENSE`).
 
 ```bash
 gh attestation verify Supreme-linux-x86_64.tar.gz -R reisraff/supreme --source-ref refs/heads/master
 tar -xzf Supreme-linux-x86_64.tar.gz
+mkdir -p ~/.local/bin
 install -m 755 supreme/supreme ~/.local/bin/supreme
 ```
 

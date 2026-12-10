@@ -2354,8 +2354,13 @@ fn pick_folder_macos() -> Option<PathBuf> {
 
 /// The user's home folder: `HOME`, or on Windows (which doesn't set it) `USERPROFILE`.
 fn home_dir() -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None })
+    let profile = if cfg!(windows) { std::env::var_os("USERPROFILE") } else { None };
+    home_from(std::env::var_os("HOME"), profile)
+}
+
+/// `home_dir` without the environment: the first of the two that is set and not empty.
+fn home_from(home: Option<std::ffi::OsString>, profile: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    [home, profile].into_iter().flatten().find(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// Resolves `~` and relative paths typed into a dialog.
@@ -2396,5 +2401,15 @@ mod tests {
         } else {
             assert_eq!(expand(r"~\x", base), PathBuf::from(r"/work/~\x"));
         }
+    }
+
+    #[test]
+    fn home_from_env_values() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(home_from(os("/home/u"), os(r"C:\Users\u")), Some(PathBuf::from("/home/u")));
+        assert_eq!(home_from(None, os(r"C:\Users\u")), Some(PathBuf::from(r"C:\Users\u")));
+        assert_eq!(home_from(os(""), os(r"C:\Users\u")), Some(PathBuf::from(r"C:\Users\u")));
+        assert_eq!(home_from(os(""), None), None);
+        assert_eq!(home_from(None, None), None);
     }
 }

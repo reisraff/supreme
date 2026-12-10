@@ -36,6 +36,9 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +53,7 @@ jobs:
           # Newest glibc symbol it needs: must stay 2.17 or older.
           newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
           echo "needs $newest"
+          [ -n "$newest" ] || { echo "no GLIBC_ symbols found" >&2; exit 1; }
           [ "$(printf '%s\n' "$newest" GLIBC_2.17 | sort -V | tail -1)" = GLIBC_2.17 ]
       - name: Archive
         run: |

@@ -7,8 +7,9 @@ if [[ ! -d .local-venv ]]; then
 fi
 # shellcheck disable=SC1091
 source .local-venv/bin/activate
-# The zig the builds are tested with; CI installs the same one.
-python -c 'import ziglang' 2>/dev/null || pip install -q ziglang==0.17.1
+# The zig the builds are tested with, in CI and in an existing venv alike;
+# pip does nothing when this version is already installed.
+pip install -q ziglang==0.17.1
 
 rustup target list --installed | grep -qx "${TARGET%%.[0-9]*}" || rustup target add "${TARGET%%.[0-9]*}"
 # 0.20.x is the last cargo-zigbuild that builds on Rust < 1.88.

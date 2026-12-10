@@ -35,7 +35,7 @@ sidebar (several folders), tabbed editor, status bar. Version `0.1.0-beta.5`.
 | `scripts/sup` | Launcher (`sup`), like `subl`: on WSL converts paths with `wslpath -w` and starts the exe detached; on macOS/Linux runs the native binary |
 | `scripts/bundle-macos.sh` | Builds `Supreme.app` (`--universal`: arm64 + x86_64 via `lipo`), Info.plist, icon, ad-hoc signature |
 | `scripts/install-macos.sh` | Bundles the app into `~/Applications`, links the launcher to `~/.local/bin/sup` |
-| `.github/workflows/` | `ci.yml`: clippy + tests on Linux, macOS and Windows (Rust 1.84); after CI passes on `master`: `macos-build.yml` (attested universal `Supreme-macos.zip`), `windows-build.yml` (zig cross-build → attested `Supreme-windows.zip`, then `--version` on a Windows runner), `linux-build.yml` (glibc 2.17 → attested `Supreme-linux-x86_64.tar.gz`) |
+| `.github/workflows/` | `ci.yml`: clippy + tests on Linux, macOS and Windows (Rust 1.84); after CI passes on `master`: `macos-build.yml` (attested universal `Supreme-macos.zip`), `windows-build.yml` (zig cross-build → `Supreme-windows.zip`, `--version` on a Windows runner, then attested), `linux-build.yml` (glibc 2.17 → attested `Supreme-linux-x86_64.tar.gz`) |
 | `docs/FEATURES.md`, `docs/images/` | The full user guide and its screenshots |
 | `scripts/ui-drive.py` | Drives the Linux build through XTEST (typing, shortcuts, screenshots) for UI checks |
 
