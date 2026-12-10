@@ -128,32 +128,39 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = dir.join(format!(".{name}.supreme-{}.tmp", std::process::id()));
-    let old = fs::metadata(&target).ok();
+    write_via(&target, &tmp, bytes)
+}
+
+/// `write_atomic` with the temporary file's path given (tests point it
+/// somewhere it can't be written).
+fn write_via(target: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+    let old = fs::metadata(target).ok();
 
     let written = (|| {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = fs::File::create(tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         if let Some(m) = &old {
-            fs::set_permissions(&tmp, m.permissions())?;
+            fs::set_permissions(tmp, m.permissions())?;
         }
-        fs::rename(&tmp, &target)
+        fs::rename(tmp, target)
     })();
     match written {
         Ok(()) => {
             // Make the rename itself durable (Unix; on Windows a folder can't be opened).
             #[cfg(unix)]
-            if let Ok(d) = fs::File::open(dir) {
+            if let Some(Ok(d)) = target.parent().filter(|d| !d.as_os_str().is_empty()).map(fs::File::open) {
                 let _ = d.sync_all();
             }
             Ok(())
         }
         Err(e) => {
-            let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_file(tmp);
             // A folder we may not create files in, holding a file we may
-            // write: fall back to writing in place, the only way left.
+            // write, or (Windows) a rename refused while another program
+            // has the file open: fall back to writing in place.
             if e.kind() == io::ErrorKind::PermissionDenied && old.as_ref().is_some_and(|m| !m.permissions().readonly()) {
-                let mut f = fs::OpenOptions::new().write(true).truncate(true).open(&target)?;
+                let mut f = fs::OpenOptions::new().write(true).truncate(true).open(target)?;
                 f.write_all(bytes)?;
                 return f.sync_all();
             }
@@ -316,13 +323,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("keep.txt");
         fs::write(&path, "original").unwrap();
-        // The temporary file can't be written (here: a folder holds its name,
+        // The temporary file can't be written (here: its folder is missing,
         // as a full disk would stop it): the save fails, the file is untouched.
-        let tmp = dir.join(format!(".keep.txt.supreme-{}.tmp", std::process::id()));
-        fs::create_dir_all(tmp.join("inside")).unwrap();
-        assert!(write_atomic(&path, b"new text").is_err());
+        let tmp = dir.join("missing").join("keep.txt.tmp");
+        assert!(write_via(&path, &tmp, b"new text").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "original");
-        fs::remove_dir_all(&tmp).unwrap();
         let left = fs::read_dir(&dir).unwrap().flatten().filter(|e| is_temp_name(&e.file_name().to_string_lossy())).count();
         assert_eq!(left, 0);
         fs::remove_dir_all(&dir).unwrap();
