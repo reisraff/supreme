@@ -11,6 +11,13 @@ on:
     types: [completed]
     branches: [master]
   workflow_dispatch:
+  # Called by release.yml when release-please publishes a release: the same
+  # build, then attached to that release.
+  workflow_call:
+    inputs:
+      release-tag:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -24,6 +31,7 @@ jobs:
     # Same rule as "macOS build": only master of this repository, and only
     # its newest commit, so the attested binary is always merged code.
     if: >-
+      inputs.release-tag ||
       (github.event_name == 'workflow_dispatch' &&
        github.ref == 'refs/heads/master') ||
       (github.event_name == 'workflow_run' &&
@@ -95,3 +103,19 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: Supreme-windows.zip
+
+  publish:
+    # Only for a release: the file this run built (and attested), attached to it.
+    needs: attest
+    if: inputs.release-tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Supreme-windows-${{ github.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release-tag }}
+        run: gh release upload "$TAG" Supreme-windows.zip --clobber -R "$GITHUB_REPOSITORY"

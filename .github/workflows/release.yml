@@ -1,0 +1,70 @@
+# Releases come from Conventional Commits (feat:, fix:, …). On every push to
+# master, release-please opens or updates a release pull request with the next
+# version (0.1.0-beta.N) and its CHANGELOG.md entry. Merging that pull request
+# tags the release and publishes it as a pre-release; the macOS, Windows and
+# Linux builds are then attached to it, each with its attestation.
+name: Release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+# One release run at a time, so two quick pushes can't race on the release PR.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.repository == 'reisraff/supreme'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # A release made with the workflow token doesn't start other workflows, so
+  # the builds are called from here.
+  macos:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      release-tag: ${{ needs.release-please.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+  windows:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      release-tag: ${{ needs.release-please.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+  linux:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    uses: ./.github/workflows/linux-build.yml
+    with:
+      release-tag: ${{ needs.release-please.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write

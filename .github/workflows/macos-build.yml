@@ -11,6 +11,13 @@ on:
     types: [completed]
     branches: [master]
   workflow_dispatch:
+  # Called by release.yml when release-please publishes a release: the same
+  # build, then attached to that release.
+  workflow_call:
+    inputs:
+      release-tag:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -23,10 +30,11 @@ jobs:
   build:
     # Only master of this repository, never a pull request (from a fork or
     # not) or another branch, so the attested binary is always merged code.
-    # A workflow_run runs on master's newest commit (github.sha), which the
+    # A release (release.yml, release-tag set) always builds. A workflow_run runs on master's newest commit (github.sha), which the
     # attestation names; when CI passed for an older one, skip it: the newer
     # commit's own CI run builds that one.
     if: >-
+      inputs.release-tag ||
       (github.event_name == 'workflow_dispatch' &&
        github.ref == 'refs/heads/master') ||
       (github.event_name == 'workflow_run' &&
@@ -61,3 +69,19 @@ jobs:
           name: Supreme-macos-${{ github.sha }}
           path: dist/Supreme-macos.zip
           if-no-files-found: error
+
+  publish:
+    # Only for a release: the file this run built (and attested), attached to it.
+    needs: build
+    if: inputs.release-tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Supreme-macos-${{ github.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release-tag }}
+        run: gh release upload "$TAG" Supreme-macos.zip --clobber -R "$GITHUB_REPOSITORY"

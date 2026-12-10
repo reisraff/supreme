@@ -358,7 +358,7 @@ no window answers, it opens a new one.
 
 ### CI and builds
 
-Four GitHub Actions workflows:
+Five GitHub Actions workflows:
 
 - **CI** (`.github/workflows/ci.yml`) runs `cargo clippy -D warnings` and
   `cargo test` on Linux, macOS and Windows for every pull request and push to
@@ -370,6 +370,15 @@ Four GitHub Actions workflows:
   the Actions tab, only on `master`. When two pushes land close together, only
   the newer one is built. Each uploads its file as an artifact with a build
   provenance attestation.
+- **Release** (`.github/workflows/release.yml`) runs
+  [release-please](https://github.com/googleapis/release-please) on every push
+  to `master`. It keeps a release pull request open with the next version
+  (`0.1.0-beta.N`) and its `CHANGELOG.md` entry, built from the Conventional
+  Commit titles (`feat:`, `fix:`, …) merged since the last release. Merging
+  that pull request bumps the version in `Cargo.toml`, `Cargo.lock`, the
+  README and `.claude/CLAUDE.md`, tags `v0.1.0-beta.N`, publishes the
+  pre-release, and runs the three builds, which attach their files (the same
+  ones that are attested) to it.
 
 To install a build, download the artifact from the run, then check that
 GitHub built it from this repository before opening it. A download from the

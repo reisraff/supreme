@@ -1,7 +1,7 @@
 # Supreme
 
 A personal text editor in Rust on **egui/eframe 0.31**. One window: a folder
-sidebar (several folders), tabbed editor, status bar. Version `0.1.0-beta.5`.
+sidebar (several folders), tabbed editor, status bar. Version `0.1.0-beta.5`. <!-- x-release-please-version -->
 
 ## Layout
 
@@ -35,7 +35,7 @@ sidebar (several folders), tabbed editor, status bar. Version `0.1.0-beta.5`.
 | `scripts/sup` | Launcher (`sup`), like `subl`: on WSL converts paths with `wslpath -w` and starts the exe detached; on macOS/Linux runs the native binary |
 | `scripts/bundle-macos.sh` | Builds `Supreme.app` (`--universal`: arm64 + x86_64 via `lipo`), Info.plist, icon, ad-hoc signature |
 | `scripts/install-macos.sh` | Bundles the app into `~/Applications`, links the launcher to `~/.local/bin/sup` |
-| `.github/workflows/` | `ci.yml`: clippy + tests on Linux, macOS and Windows (Rust 1.84); after CI passes on `master`: `macos-build.yml` (attested universal `Supreme-macos.zip`), `windows-build.yml` (zig cross-build → `Supreme-windows.zip`, `--version` on a Windows runner, then attested), `linux-build.yml` (glibc 2.17 → attested `Supreme-linux-x86_64.tar.gz`) |
+| `.github/workflows/` | `ci.yml`: clippy + tests on Linux, macOS and Windows (Rust 1.84); after CI passes on `master`: `macos-build.yml` (attested universal `Supreme-macos.zip`), `windows-build.yml` (zig cross-build → `Supreme-windows.zip`, `--version` on a Windows runner, then attested), `linux-build.yml` (glibc 2.17 → attested `Supreme-linux-x86_64.tar.gz`); `release.yml`: release-please on each push to `master` (release PR → tag `v…`, pre-release; then calls the three builds with `release-tag`, and each attaches its file) |
 | `docs/FEATURES.md`, `docs/images/` | The full user guide and its screenshots |
 | `scripts/ui-drive.py` | Drives the Linux build through XTEST (typing, shortcuts, screenshots) for UI checks |
 
@@ -100,7 +100,8 @@ scripts/install-macos.sh        # macOS: build + install Supreme.app + link laun
 
 ## Conventions
 
-- Commit messages: short imperative summary line.
+- Commit messages and PR titles: [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`, …) with a short imperative summary, for example `fix: expand ~\ on Windows`. release-please builds the version and changelog from them; with squash merges the PR title becomes the commit.
+- Releases: never bump the version by hand. Merge the release PR that release-please keeps open (`release-please-config.json`, `.release-please-manifest.json`, `.github/workflows/release.yml`); lines marked `x-release-please-version` (README, this file) are updated with it.
 - Default branch `master`; commits are GPG-signed, never bypass signing.
 - The README stays short (intro, screenshot, feature list, install, development). Every detail (features, shortcuts, settings, known limits) goes in `docs/FEATURES.md`; keep it up to date when behaviour changes.
 - Screenshots in `docs/images/` use the made-up `acme-shop` project only, never real files, names, hostnames or paths. The clean `/home/dev/...` paths came from running Supreme inside `unshare -rm` with a tmpfs over `/home` and a fake `HOME` whose `.bashrc` sets `PS1` (the namespace makes you uid 0, so hardcode `$` and avoid `ls -l`).
