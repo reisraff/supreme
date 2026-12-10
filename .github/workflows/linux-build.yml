@@ -1,8 +1,8 @@
 # Builds the Linux binary (x86_64, glibc 2.17 or newer) from master once CI has
 # passed on it, or by hand from the Actions tab on master, with
-# scripts/build-linux.sh. The archive is uploaded as an artifact with a build
-# provenance attestation:
-#   gh attestation verify Supreme-linux-x86_64.tar.gz -R reisraff/supreme --source-ref refs/heads/master
+# scripts/build-linux.sh. The binary and a tar.gz of it are uploaded as an
+# artifact, each with a build provenance attestation:
+#   gh attestation verify supreme -R reisraff/supreme --source-ref refs/heads/master
 name: Linux build
 
 on:
@@ -64,21 +64,30 @@ jobs:
           [ -n "$newest" ] || { echo "no GLIBC_ symbols found" >&2; exit 1; }
           [ "$(printf '%s\n' "$newest" GLIBC_2.17 | sort -V | tail -1)" = GLIBC_2.17 ]
       - name: Archive
+        # The binary on its own, and a tar.gz that keeps its executable bit
+        # and carries the licence.
         run: |
-          mkdir -p dist/supreme
-          cp target/x86_64-unknown-linux-gnu/release/supreme LICENSE dist/supreme/
-          tar -C dist -czf dist/Supreme-linux-x86_64.tar.gz supreme
+          mkdir -p dist pkg/supreme
+          cp target/x86_64-unknown-linux-gnu/release/supreme dist/supreme
+          cp dist/supreme LICENSE pkg/supreme/
+          tar -C pkg -czf dist/Supreme-linux-x86_64.tar.gz supreme
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/Supreme-linux-x86_64.tar.gz
+          subject-path: |
+            dist/supreme
+            dist/Supreme-linux-x86_64.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Supreme-linux-x86_64-${{ github.sha }}
-          path: dist/Supreme-linux-x86_64.tar.gz
+          path: |
+            dist/supreme
+            dist/Supreme-linux-x86_64.tar.gz
           if-no-files-found: error
 
   publish:
-    # Only for a release: the file this run built (and attested), attached to it.
+    # Only for a release: the binary and the tar.gz this run built and attested,
+    # attached as supreme-<version>-linux-x86_64[.tar.gz] (a rename keeps the
+    # attestation, which names each file's SHA-256).
     needs: build
     if: inputs.release-tag
     runs-on: ubuntu-latest
@@ -91,4 +100,8 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release-tag }}
-        run: gh release upload "$TAG" Supreme-linux-x86_64.tar.gz --clobber -R "$GITHUB_REPOSITORY"
+        run: |
+          base="supreme-${TAG#v}-linux-x86_64"
+          mv supreme "$base"
+          mv Supreme-linux-x86_64.tar.gz "$base.tar.gz"
+          gh release upload "$TAG" "$base" "$base.tar.gz" --clobber -R "$GITHUB_REPOSITORY"

@@ -1,8 +1,8 @@
 # Cross-builds supreme.exe from master once CI has passed on it, or by hand
 # from the Actions tab on master, with the same script as scripts/install-wsl.sh
-# (zig, x86_64-pc-windows-gnu). The zip is uploaded as an artifact, started on
+# (zig, x86_64-pc-windows-gnu). The exe is uploaded as an artifact, started on
 # a Windows runner, and only then given a build provenance attestation:
-#   gh attestation verify Supreme-windows.zip -R reisraff/supreme --source-ref refs/heads/master
+#   gh attestation verify supreme.exe -R reisraff/supreme --source-ref refs/heads/master
 name: Windows build
 
 on:
@@ -60,15 +60,10 @@ jobs:
           grep -q 'PE32+ executable' <<<"$info"
           grep -qF '(GUI)' <<<"$info"
           grep -q 'x86-64' <<<"$info"
-      - name: Zip
-        run: |
-          mkdir dist
-          cp target/x86_64-pc-windows-gnu/release/supreme.exe dist/
-          (cd dist && zip -q Supreme-windows.zip supreme.exe)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Supreme-windows-${{ github.sha }}
-          path: dist/Supreme-windows.zip
+          path: target/x86_64-pc-windows-gnu/release/supreme.exe
           if-no-files-found: error
 
   run:
@@ -82,13 +77,12 @@ jobs:
           name: Supreme-windows-${{ github.sha }}
       - shell: pwsh
         run: |
-          Expand-Archive Supreme-windows.zip -DestinationPath app
-          $v = & .\app\supreme.exe --version | Out-String
+          $v = & .\supreme.exe --version | Out-String
           Write-Output $v
           if ($LASTEXITCODE -ne 0 -or $v -notmatch '^supreme ') { exit 1 }
 
   attest:
-    # The zip the Windows runner just started, byte for byte (the attestation
+    # The exe the Windows runner just started, byte for byte (the attestation
     # names its SHA-256), attested only once it has run.
     needs: run
     runs-on: ubuntu-latest
@@ -102,10 +96,12 @@ jobs:
           name: Supreme-windows-${{ github.sha }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: Supreme-windows.zip
+          subject-path: supreme.exe
 
   publish:
-    # Only for a release: the file this run built (and attested), attached to it.
+    # Only for a release: the exe this run built and attested, attached to it
+    # as supreme-<version>-windows-x86_64.exe (a rename keeps the attestation,
+    # which names the file's SHA-256).
     needs: attest
     if: inputs.release-tag
     runs-on: ubuntu-latest
@@ -118,4 +114,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release-tag }}
-        run: gh release upload "$TAG" Supreme-windows.zip --clobber -R "$GITHUB_REPOSITORY"
+        run: |
+          file="supreme-${TAG#v}-windows-x86_64.exe"
+          mv supreme.exe "$file"
+          gh release upload "$TAG" "$file" --clobber -R "$GITHUB_REPOSITORY"

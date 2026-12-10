@@ -377,8 +377,12 @@ Five GitHub Actions workflows:
   Commit titles (`feat:`, `fix:`, …) merged since the last release. Merging
   that pull request bumps the version in `Cargo.toml`, `Cargo.lock`, the
   README and `.claude/CLAUDE.md`, tags `v0.1.0-beta.N`, publishes the
-  pre-release, and runs the three builds, which attach their files (the same
-  ones that are attested) to it.
+  pre-release, and runs the three builds, which attach their attested files to
+  it under versioned names: `supreme-<version>-windows-x86_64.exe`,
+  `supreme-<version>-linux-x86_64` (and `.tar.gz`) and
+  `Supreme-<version>-macos.zip`. A last job adds `SHA256SUMS` and names the
+  release `Supreme v<version>`. Renaming a file keeps its attestation, which
+  names the file's SHA-256.
 
 To install a build, download the artifact from the run, then check that
 GitHub built it from this repository before opening it. A download from the
@@ -390,8 +394,11 @@ zips artifacts again. `gh run download <run id> -R reisraff/supreme -n
 | Build | Artifact name | File inside |
 |-------|---------------|-------------|
 | macOS | `Supreme-macos-<commit>` | `Supreme-macos.zip` |
-| Windows | `Supreme-windows-<commit>` | `Supreme-windows.zip` |
-| Linux | `Supreme-linux-x86_64-<commit>` | `Supreme-linux-x86_64.tar.gz` |
+| Windows | `Supreme-windows-<commit>` | `supreme.exe` |
+| Linux | `Supreme-linux-x86_64-<commit>` | `supreme` and `Supreme-linux-x86_64.tar.gz` |
+
+A release has the same files under versioned names, so you can download them
+from the release page instead and verify them the same way.
 
 ### macOS builds
 
@@ -415,13 +422,14 @@ until you allow it in System Settings → Privacy & Security).
 **Windows build** (`.github/workflows/windows-build.yml`) runs
 `scripts/build-windows.sh` on Linux, the same zig cross-build as
 `scripts/install-wsl.sh`, checks that the result is a 64-bit GUI exe, and
-uploads `Supreme-windows.zip`. A second job starts the exe on a Windows
-runner and checks that it prints its version; only then does a third job
-attest that same zip, so a build that doesn't start is never attested.
+uploads `supreme.exe`. A second job starts it on a Windows runner and checks
+that it prints its version; only then does a third job attest that same exe,
+so a build that doesn't start is never attested.
 
 ```powershell
-gh attestation verify Supreme-windows.zip -R reisraff/supreme --source-ref refs/heads/master
-Expand-Archive Supreme-windows.zip -DestinationPath "$env:LOCALAPPDATA\Programs\Supreme" -Force
+gh attestation verify supreme.exe -R reisraff/supreme --source-ref refs/heads/master
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\Supreme" | Out-Null
+Move-Item supreme.exe "$env:LOCALAPPDATA\Programs\Supreme\supreme.exe" -Force
 ```
 
 The exe isn't code-signed, so SmartScreen may warn the first time it runs
@@ -435,7 +443,17 @@ also links the `sup` launcher.
 the one binary runs on any x86_64 distribution from about 2014 on, whatever
 the build machine's glibc. The workflow checks that the binary needs nothing
 newer than glibc 2.17 and prints its version, then uploads
-`Supreme-linux-x86_64.tar.gz` (the binary and `LICENSE`).
+the binary itself, `supreme`, and `Supreme-linux-x86_64.tar.gz` (the binary
+with its executable bit, and `LICENSE`), both attested.
+
+```bash
+gh attestation verify supreme -R reisraff/supreme --source-ref refs/heads/master
+chmod +x supreme
+mkdir -p ~/.local/bin
+mv supreme ~/.local/bin/supreme
+```
+
+Or from the tar.gz, which keeps the executable bit:
 
 ```bash
 gh attestation verify Supreme-linux-x86_64.tar.gz -R reisraff/supreme --source-ref refs/heads/master

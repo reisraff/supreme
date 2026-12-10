@@ -68,3 +68,23 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+
+  finish:
+    # After the three builds: SHA256SUMS of every file, and the release named
+    # like the earlier ones ("Supreme v0.1.0-beta.N").
+    needs: [release-please, macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag }}
+        run: |
+          mkdir files && cd files
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY"
+          rm -f SHA256SUMS
+          sha256sum * | sort -k2 > ../SHA256SUMS
+          cat ../SHA256SUMS
+          gh release upload "$TAG" ../SHA256SUMS --clobber -R "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" --title "Supreme $TAG" -R "$GITHUB_REPOSITORY"
