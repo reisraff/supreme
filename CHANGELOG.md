@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/reisraff/supreme/compare/v0.1.0...v0.2.0) (2026-12-11)
+
+
+### Features
+
+* add Format File and Format Selection ([#15](https://github.com/reisraff/supreme/issues/15)) ([1ea86df](https://github.com/reisraff/supreme/commit/1ea86df534ab94f78d5040d8f225b818ebc55ae7))
+
 ## [0.1.0](https://github.com/reisraff/supreme/compare/v0.1.0-beta.7...v0.1.0) (2026-12-10)
 
 
