@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/reisraff/supreme/compare/v0.3.0...v0.4.0) (2026-12-11)
+
+
+### Features
+
+* add Linux desktop entry, icon, and install script ([#19](https://github.com/reisraff/supreme/issues/19)) ([58dbf4a](https://github.com/reisraff/supreme/commit/58dbf4a5b9cc221e8b1d31f2c045a03b1061e33a))
+
 ## [0.3.0](https://github.com/reisraff/supreme/compare/v0.2.0...v0.3.0) (2026-12-11)
 
 
