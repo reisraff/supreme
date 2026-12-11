@@ -107,8 +107,10 @@ exe=$(find_exe)
 if [[ ! -x $exe ]]; then
     if [[ $(uname -s) == Darwin ]]; then
         echo "sup: $exe not found; run scripts/install-macos.sh" >&2
-    else
+    elif grep -qi microsoft /proc/version 2>/dev/null && command -v cmd.exe >/dev/null 2>&1; then
         echo "sup: $exe not found; run scripts/install-wsl.sh" >&2
+    else
+        echo "sup: $exe not found; run scripts/install-linux.sh" >&2
     fi
     exit 1
 fi

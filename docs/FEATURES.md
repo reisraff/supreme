@@ -477,8 +477,9 @@ Terminals use the theme's background, text, caret and selection colours.
 
 `assets/` holds the logo: `icon.png` (the 1024 px app icon), `mark.png` (the
 bubble alone) and the two wordmarks. After changing `icon.png`, run
-`scripts/make-icons.sh` to regenerate the window icon (`icon-256.png`) and the
-Windows exe icon (`assets/windows/`).
+`scripts/make-icons.sh` to regenerate the window and Linux desktop icon
+(`icon-256.png`) and the Windows exe icon (`assets/windows/`). The Linux
+desktop entry lives in `assets/linux/dev.reisraff.supreme.desktop`.
 
 ### How `-a` works
 
@@ -579,7 +580,8 @@ the one binary runs on any x86_64 distribution from about 2014 on, whatever
 the build machine's glibc. The workflow checks that the binary needs nothing
 newer than glibc 2.17 and prints its version, then uploads
 the binary itself, `supreme`, and `Supreme-linux-x86_64.tar.gz` (the binary
-with its executable bit, and `LICENSE`), both attested.
+with its executable bit, `LICENSE`, the `.desktop` entry and the 256 px icon),
+both attested.
 
 ```bash
 gh attestation verify supreme -R reisraff/supreme --source-ref refs/heads/master
@@ -588,14 +590,20 @@ mkdir -p ~/.local/bin
 mv supreme ~/.local/bin/supreme
 ```
 
-Or from the tar.gz, which keeps the executable bit:
+Or from the tar.gz, which keeps the executable bit and includes the desktop
+entry and icon:
 
 ```bash
 gh attestation verify Supreme-linux-x86_64.tar.gz -R reisraff/supreme --source-ref refs/heads/master
 tar -xzf Supreme-linux-x86_64.tar.gz
-mkdir -p ~/.local/bin
-install -m 755 supreme/supreme ~/.local/bin/supreme
+install -Dm755 supreme/supreme ~/.local/bin/supreme
+install -Dm644 supreme/dev.reisraff.supreme.png ~/.local/share/icons/hicolor/256x256/apps/dev.reisraff.supreme.png
+install -Dm644 supreme/dev.reisraff.supreme.desktop ~/.local/share/applications/dev.reisraff.supreme.desktop
 ```
+
+`scripts/install-linux.sh` builds locally and installs the binary, the `sup`
+launcher, the desktop entry (pointing directly at `~/.local/bin/supreme`) and
+the icon.
 
 ### Screenshots
 

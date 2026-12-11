@@ -59,9 +59,12 @@ CI also builds a universal app from every commit on `master`; see
 ### Linux
 
 ```bash
-cargo build --release
-cp target/release/supreme ~/.local/bin/sup
+scripts/install-linux.sh
 ```
+
+This builds the release binary, installs `~/.local/bin/supreme`, links the `sup`
+launcher, and installs the desktop entry and application icon into
+`~/.local/share`.
 
 `scripts/build-linux.sh` builds a binary that also runs on older distributions
 (glibc 2.17 or newer). CI builds one from every commit on `master`; see

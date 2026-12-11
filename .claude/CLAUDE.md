@@ -39,8 +39,9 @@ sidebar (several folders), tabbed editor, status bar. Version `0.3.0`. <!-- x-re
 | `scripts/build-windows.sh` | Cross-compiles `supreme.exe` from WSL via `cargo-zigbuild` |
 | `scripts/build-linux.sh` | Linux binary via `cargo-zigbuild` against glibc 2.17 (runs on old distros); shares `scripts/zig-setup.sh` (venv + pinned `ziglang`, rustup target, `cargo-zigbuild`) with `build-windows.sh` |
 | `scripts/install-wsl.sh` | Builds and installs the exe, links the launcher to `~/.local/bin/sup` |
+| `scripts/install-linux.sh` | Builds and installs `~/.local/bin/supreme`, links `~/.local/bin/sup`, installs the `.desktop` entry and hicolor icon |
 | `build.rs` | Links `assets/windows/supreme.res` (the exe icon) into Windows builds |
-| `assets/` | Logo: `icon.png` (1024 px app icon), `mark.png`, `wordmark-{light,dark}.png`; `icon-256.png` is embedded as the window icon |
+| `assets/` | Logo: `icon.png` (1024 px app icon), `mark.png`, `wordmark-{light,dark}.png`; `icon-256.png` is embedded as the window icon and installed on Linux; `assets/linux/dev.reisraff.supreme.desktop` is the Linux desktop entry |
 | `scripts/make-icons.sh` | Regenerates `icon-256.png`, `windows/supreme.ico` and `windows/supreme.res` from `icon.png` (Pillow + `zig rc`) |
 | `scripts/sup` | Launcher (`sup`), like `subl`: on WSL converts paths with `wslpath -w` and starts the exe detached; on macOS/Linux runs the native binary |
 | `scripts/bundle-macos.sh` | Builds `Supreme.app` (`--universal`: arm64 + x86_64 via `lipo`), Info.plist, icon, ad-hoc signature |
@@ -95,6 +96,7 @@ cargo clippy                    # must stay warning-free
 scripts/build-windows.sh        # → target/x86_64-pc-windows-gnu/release/supreme.exe
 scripts/build-linux.sh          # → target/x86_64-unknown-linux-gnu/release/supreme (glibc 2.17+)
 scripts/install-wsl.sh          # build + install exe + link launcher
+scripts/install-linux.sh        # Linux: build + install binary, launcher, .desktop entry and icon
 scripts/install-macos.sh        # macOS: build + install Supreme.app + link launcher
 ```
 

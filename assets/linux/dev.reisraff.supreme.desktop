@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Supreme
+GenericName=Text Editor
+Comment=Small, fast, keyboard-driven text editor
+Exec=supreme %F
+Icon=dev.reisraff.supreme
+Terminal=false
+Categories=Utility;TextEditor;
+Keywords=text;editor;code;programming;terminal;
+MimeType=text/plain;
+StartupNotify=true
+StartupWMClass=dev.reisraff.supreme
