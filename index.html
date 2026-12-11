@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Supreme: a small, fast, keyboard-driven text editor</title>
-<meta name="description" content="Supreme is a personal text editor written in Rust: folders, tabs, find and replace, multiple cursors, 194 languages, a command palette and built-in terminals. Linux and Windows, with a subl-style launcher for WSL.">
+<meta name="description" content="Supreme is a personal text editor written in Rust: folders, tabs, find and replace, multiple cursors, 194 languages, a command palette, built-in terminals and Format File. Linux, macOS and Windows, with a subl-style launcher that also works from WSL.">
 <meta property="og:title" content="Supreme: a small, fast, keyboard-driven text editor">
-<meta property="og:description" content="Rust + egui. Folders, tabs, find and replace, multiple cursors, 194 languages, a command palette and built-in terminals.">
+<meta property="og:description" content="Rust + egui. Folders, tabs, find and replace, multiple cursors, 194 languages, a command palette, built-in terminals and Format File.">
 <meta property="og:image" content="img/og-mark.png">
 <meta name="theme-color" content="#1b1c29">
 <link rel="icon" type="image/png" href="img/favicon.png">
@@ -30,13 +30,13 @@
 <section class="hero">
   <img class="wordmark" src="img/wordmark.png" alt="Supreme" width="600" height="200">
   <p class="tagline">A small, fast, keyboard-driven text editor.</p>
-  <p class="sub">Written in Rust with egui. Runs on Linux and Windows, and opens WSL folders with a <code>subl</code>-style launcher.</p>
+  <p class="sub">Written in Rust with egui. Runs on Linux, macOS and Windows, with a <code>subl</code>-style launcher that also opens WSL folders.</p>
   <div class="cta">
     <a class="btn primary" href="#demo">Try it in the browser</a>
     <a class="btn" href="https://github.com/reisraff/supreme/releases">Download</a>
     <a class="btn ghost" href="https://github.com/reisraff/supreme">Source on GitHub</a>
   </div>
-  <p class="version"><span>0.1.0-beta.4</span> · MIT licence · about 9 MB, no installer</p>
+  <p class="version"><span>0.4.0</span> · MIT licence · one binary, no installer</p>
 </section>
 
 <section id="demo" class="demo-section">
@@ -127,7 +127,7 @@
     <article>
       <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg></div>
       <h3>Find and replace</h3>
-      <p>Case and regex toggles, every match outlined, "3 of 12", Replace All with <code>$1</code> groups. Find in Folder searches a whole tree.</p>
+      <p>Case and regex toggles, every match outlined, "3 of 12", Replace All with <code>$1</code> groups. Find in Folder searches a whole tree, unsaved tabs included, and replaces across it after a preview.</p>
     </article>
     <article>
       <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h3m2 0h3M12 4v16M8 20h3m2 0h3"/><path d="M4 9v6M20 9v6" opacity=".55"/></svg></div>
@@ -163,6 +163,21 @@
       <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg></div>
       <h3>One window</h3>
       <p><code>sup -a PATH</code> sends files and folders to the window that's already open, from any shell.</p>
+    </article>
+    <article>
+      <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M8 10h12M8 14h12M4 18h16"/></svg></div>
+      <h3>Format File</h3>
+      <p>Fixes indentation, spacing and blank lines without touching anything else, and follows <code>.editorconfig</code>. Or hand a language to rustfmt, ruff or any formatter that reads stdin.</p>
+    </article>
+    <article>
+      <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg></div>
+      <h3>Your work is safe</h3>
+      <p>Saves never leave a half-written file. Unsaved tabs come back after a crash, and a restart reopens your files, cursors and folders. Changes made by other programs show up, and Supreme asks before overwriting them.</p>
+    </article>
+    <article>
+      <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5h16v2M9 19h6M12 5v14"/></svg></div>
+      <h3>Any file, kept as it was</h3>
+      <p>UTF-8, UTF-16 and Windows-1252, CRLF line endings kept on save. Chinese, Japanese, Korean and emoji from your system fonts. Files over 1 MB open read-only.</p>
     </article>
   </div>
 </section>
@@ -226,6 +241,7 @@
   </div>
   <div class="itabs" role="tablist">
     <button class="on" data-os="wsl" role="tab">Windows + WSL</button>
+    <button data-os="mac" role="tab">macOS</button>
     <button data-os="linux" role="tab">Linux</button>
   </div>
   <div class="ipanel" data-os="wsl">
@@ -234,12 +250,17 @@ cd supreme
 scripts/install-wsl.sh</pre></div>
     <p>The script cross-compiles <code>supreme.exe</code> with zig (no sudo, no mingw), installs it to <code>%LOCALAPPDATA%\Programs\Supreme</code> and links the <code>sup</code> launcher into <code>~/.local/bin</code>.</p>
   </div>
+  <div class="ipanel hidden" data-os="mac">
+    <div class="codebox"><button class="copy" title="Copy">Copy</button><pre>git clone https://github.com/reisraff/supreme
+cd supreme
+scripts/install-macos.sh</pre></div>
+    <p>Builds <code>Supreme.app</code> into <code>~/Applications</code> and links the <code>sup</code> launcher into <code>~/.local/bin</code>. Releases also have a universal app for Apple silicon and Intel.</p>
+  </div>
   <div class="ipanel hidden" data-os="linux">
     <div class="codebox"><button class="copy" title="Copy">Copy</button><pre>git clone https://github.com/reisraff/supreme
 cd supreme
-cargo build --release
-cp target/release/supreme ~/.local/bin/sup</pre></div>
-    <p>Runs on X11 or Wayland. The release tarball holds the same single binary.</p>
+scripts/install-linux.sh</pre></div>
+    <p>Builds the binary, installs it to <code>~/.local/bin</code> with the <code>sup</code> launcher, and adds Supreme to your application menu with its icon. Runs on X11 or Wayland. The release tarball has a prebuilt binary that runs on glibc 2.17 or newer.</p>
   </div>
   <div class="codebox usage"><button class="copy" title="Copy">Copy</button><pre><span class="t-com"># then, from any shell</span>
 sup .                   <span class="t-com"># open this folder</span>
