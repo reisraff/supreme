@@ -115,6 +115,8 @@ enum Action {
     EditAnyway(u64),
     /// A file:line clicked in a terminal.
     OpenAt { path: PathBuf, line: Option<usize>, column: Option<usize> },
+    /// A terminal command block opened as a new file.
+    OpenText(String),
 }
 
 /// What a system file dialog was opened for.
@@ -879,6 +881,13 @@ impl Supreme {
             }
             Action::OpenFileDialog => self.start_pick(ctx, pick::Kind::Open, PickFor::OpenFile),
             Action::OpenFile(p) => self.open_file(&p),
+            Action::OpenText(text) => {
+                // Like Ctrl+N, with the text already in; unsaved until saved.
+                let mut doc = Document::untitled(self.take_id());
+                doc.read_only = text.len() > crate::document::READ_ONLY_ABOVE;
+                doc.text = text;
+                self.push_doc(doc);
+            }
             Action::Activate(i) => self.activate(i),
             Action::Save => {
                 if let Some(i) = self.active {
@@ -2055,13 +2064,17 @@ impl Supreme {
             });
             return;
         }
+        let blocks = self.term_settings.blocks.then_some(t.running.is_some());
         let Some(engine) = t.engine.as_mut() else { return };
         let (cwd, distro, folder) = (t.cwd.clone(), t.distro.clone(), t.folder.clone());
         let resolve = move |p: &str| term::resolve(p, cwd.as_deref(), distro.as_deref(), &folder);
         let exists = |p: &str| resolve(p).is_file();
-        let out = term::view::show(ui, egui::Id::new(("terminal", id)), engine, &mut t.view, &style, take_focus, &exists);
+        let out = term::view::show(ui, egui::Id::new(("terminal", id)), engine, &mut t.view, &style, take_focus, blocks, &exists);
         if let Some(text) = out.copy {
             ui.ctx().copy_text(text);
+        }
+        if let Some(text) = out.open_text {
+            actions.push(Action::OpenText(text));
         }
         match out.open {
             Some(term::shell::Target::Url(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),

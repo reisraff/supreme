@@ -6,8 +6,11 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
+use std::time::{Duration, Instant};
+
 use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
 
+use super::blocks::{self, Block};
 use super::engine::Engine;
 use super::keys;
 use super::shell::{token_at, Target};
@@ -92,6 +95,46 @@ pub struct ViewState {
     /// The menu's Paste asked for the clipboard last frame: its Paste event
     /// arrives this frame, after the menu click moved the focus away.
     menu_paste: bool,
+    /// Command blocks found in the grid, while the mouse is over the terminal.
+    blocks: BlockCache,
+    /// The block whose Copy was just clicked, to say "Copied" for a moment.
+    copied: Option<(u64, Instant)>,
+    /// The block with buttons and where they are: they sit over the row above
+    /// it, and pointing at them must not move on to that row's block.
+    buttons: Option<(u64, Rect)>,
+}
+
+/// The last `blocks::scan`, redone when the grid has changed, at most every
+/// 100 ms (output can arrive every frame).
+#[derive(Default)]
+struct BlockCache {
+    key: (u64, usize, usize, bool),
+    at: Option<Instant>,
+    list: Vec<Block>,
+}
+
+impl BlockCache {
+    fn get(&mut self, ctx: &egui::Context, engine: &Engine, running: bool) -> &[Block] {
+        const EVERY: Duration = Duration::from_millis(100);
+        let running_n = running_block(engine, running);
+        let term = engine.term.lock();
+        let grid = term.grid();
+        let key = (engine.output_count(), grid.columns(), grid.screen_lines(), running);
+        let due = self.at.map_or(true, |t| t.elapsed() >= EVERY);
+        if key != self.key && !due {
+            ctx.request_repaint_after(EVERY);
+        } else if key != self.key {
+            self.list = blocks::scan(grid, running_n, grid.cursor.point.line.0);
+            self.key = key;
+            self.at = Some(Instant::now());
+        }
+        &self.list
+    }
+}
+
+/// The counter of the command running now.
+fn running_block(engine: &Engine, running: bool) -> Option<u64> {
+    engine.transcript.lock().ok().filter(|_| running)?.current()
 }
 
 /// A link under the mouse with Ctrl held: its cells and target.
@@ -114,11 +157,16 @@ pub struct Output {
     pub open: Option<Target>,
     /// Text the program or the user copied.
     pub copy: Option<String>,
+    /// A command block to open as a new file.
+    pub open_text: Option<String>,
     pub focused: bool,
 }
 
 /// Shows the terminal filling `ui`'s remaining space.
-/// `exists` says whether a path printed in the output is a real file.
+/// `exists` says whether a path printed in the output is a real file;
+/// `blocks`: None when command blocks are off, else whether the hooks say a
+/// command is running now.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -126,6 +174,7 @@ pub fn show(
     state: &mut ViewState,
     style: &Style,
     take_focus: bool,
+    blocks: Option<bool>,
     exists: &dyn Fn(&str) -> bool,
 ) -> Output {
     let (theme, font) = (&style.theme, &style.font);
@@ -400,7 +449,135 @@ pub fn show(
     });
 
     paint(ui, engine, theme, font, origin, cell, focused, link.as_ref(), rect);
+
+    // Command blocks: the one under the mouse gets a border and two buttons.
+    let pointer_in = ui.input(|i| i.pointer.hover_pos()).filter(|p| inner.contains(*p));
+    if let (Some(pos), Some(running), false, false, false, true) =
+        (pointer_in, blocks, mode.contains(TermMode::ALT_SCREEN), mouse_mode, state.dragging, link.is_none())
+    {
+        let (p, _) = to_point(pos, offset);
+        let on_buttons = state.buttons.filter(|(_, r)| r.contains(pos)).map(|(n, _)| n);
+        let list = state.blocks.get(&ctx, engine, running);
+        let block = on_buttons
+            .and_then(|n| list.iter().find(|b| b.n == n))
+            .or_else(|| list.iter().find(|b| b.contains(p.line.0)))
+            .cloned();
+        state.buttons = None;
+        if let Some(block) = block {
+            block_overlay(ui, id, engine, state, &block, running, theme, font, origin, cell, (cols, lines, offset), &mut out);
+        }
+    } else {
+        state.buttons = None;
+    }
     out
+}
+
+/// Border and buttons over a command block's visible rows.
+#[allow(clippy::too_many_arguments)]
+fn block_overlay(
+    ui: &egui::Ui,
+    id: egui::Id,
+    engine: &Engine,
+    state: &mut ViewState,
+    block: &Block,
+    running: bool,
+    theme: &Theme,
+    font: &FontId,
+    origin: Pos2,
+    cell: Vec2,
+    (cols, lines, offset): (usize, usize, usize),
+    out: &mut Output,
+) {
+    let top = (block.top + offset as i32).max(0);
+    let bottom = (block.bottom + offset as i32).min(lines as i32 - 1);
+    if top > bottom {
+        return;
+    }
+    let area = Rect::from_min_max(
+        Pos2::new(origin.x - 3.0, origin.y + top as f32 * cell.y - 1.0),
+        Pos2::new(origin.x + cols as f32 * cell.x + 3.0, origin.y + (bottom + 1) as f32 * cell.y + 1.0),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(area, 3.0, theme.cursor.gamma_multiply(0.06));
+    painter.rect_stroke(area, 3.0, Stroke::new(1.0, theme.cursor), egui::StrokeKind::Inside);
+
+    let label_font = FontId::proportional((font.size * 0.9).max(11.0));
+    let copied = state.copied.is_some_and(|(n, at)| n == block.n && at.elapsed() < Duration::from_millis(1500));
+    if copied {
+        ui.ctx().request_repaint_after(Duration::from_millis(300));
+    }
+    let mut right = area.right() - 4.0;
+    let height = cell.y.max(18.0);
+    // On the top border, over the end of the row above, so they don't hide
+    // the command; inside the block when its first row is the top of the view.
+    let y = if top > 0 { area.top() - height + 1.0 } else { area.top() + 2.0 };
+    let mut button = |text: &str, accent: bool, key: &str| -> bool {
+        let fg = if accent { theme.background } else { Color32::from_gray(0xe4) };
+        let galley = painter.layout_no_wrap(text.to_owned(), label_font.clone(), fg);
+        let r = Rect::from_min_size(Pos2::new(right - galley.size().x - 12.0, y), Vec2::new(galley.size().x + 12.0, height));
+        right = r.left() - 6.0;
+        let resp = ui.interact(r, id.with(("block", key)), Sense::click());
+        let fill = match (accent, resp.hovered()) {
+            (true, false) => theme.cursor,
+            (true, true) => theme.cursor.gamma_multiply(0.85),
+            (false, false) => Color32::from_gray(0x44),
+            (false, true) => Color32::from_gray(0x55),
+        };
+        painter.rect_filled(r, 3.0, fill);
+        painter.galley(Pos2::new(r.left() + 6.0, r.center().y - galley.size().y / 2.0), galley, fg);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // Only a real mouse click: egui also "clicks" a focused widget on
+        // Enter or Space, and those keys belong to the shell.
+        resp.clicked_by(egui::PointerButton::Primary)
+    };
+    let open = button("Open in new file", true, "open");
+    let copy = button(if copied { "Copied" } else { "Copy" }, false, "copy");
+    state.buttons = Some((
+        block.n,
+        Rect::from_min_max(Pos2::new(right + 6.0, y), Pos2::new(area.right() - 4.0, y + height)),
+    ));
+    if !block.complete {
+        let galley = painter.layout_no_wrap("↑ started above the scrollback".into(), label_font.clone(), theme.cursor);
+        let at = Pos2::new(right - galley.size().x - 4.0, y + (height - galley.size().y) / 2.0);
+        painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(2.0), 2.0, theme.background);
+        painter.galley(at, galley, theme.cursor);
+    }
+    if copy || open {
+        let text = block_text(engine, block.n, running);
+        if text.is_empty() {
+            return;
+        }
+        if copy {
+            out.copy = Some(text);
+            // The click took the focus; typing goes on in the shell.
+            ui.memory_mut(|m| m.request_focus(id));
+            state.copied = Some((block.n, Instant::now()));
+        } else {
+            out.open_text = Some(text);
+        }
+    }
+}
+
+/// Block `n`'s whole text: from the grid when it is all there, otherwise from
+/// the transcript, which also has what left the scrollback. Looks the block up
+/// again: output may have moved its rows since it was drawn.
+fn block_text(engine: &Engine, n: u64, running: bool) -> String {
+    let running = running_block(engine, running);
+    let (complete, from_grid) = {
+        let term = engine.term.lock();
+        let grid = term.grid();
+        match blocks::scan(grid, running, grid.cursor.point.line.0).iter().find(|b| b.n == n) {
+            Some(b) => (b.complete, blocks::text(grid, b)),
+            None => (false, String::new()),
+        }
+    };
+    if complete {
+        return from_grid;
+    }
+    let kept = engine.transcript.lock().ok().and_then(|t| t.text(n));
+    kept.unwrap_or(from_grid)
 }
 
 fn scroll_bottom(engine: &Engine) {

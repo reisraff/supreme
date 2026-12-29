@@ -302,6 +302,43 @@ starts the first time you open it.
 - Programs that use the mouse (vim, htop, tmux with `mouse on`) get the clicks
   and the wheel.
 
+### Command blocks
+
+With the hooks (bash or zsh, see [Choosing the shell](#choosing-the-shell)),
+each command is a block: its prompt, the command and its output. Point at one
+and it gets a yellow border with two buttons:
+
+- **Copy** puts the whole block on the clipboard as plain text: the prompt, the
+  command, then the output. Colours go, rows that only wrapped because of the
+  terminal's width become one line again, and trailing spaces are removed.
+- **Open in new file** opens the same text in a new tab, as Ctrl+N would. The
+  language is guessed as usual (JSON output opens as JSON); it is unsaved until
+  you save it. Over 1 MB it opens read-only, like any large file.
+
+A command still running has a block too, up to the cursor. Blocks hide while a
+full-screen program (vim, less, htop) or a program that uses the mouse is
+running.
+
+**Long output.** The terminal keeps the last 10,000 rows. A block shows as long
+as any of its rows is still there; once its prompt has scrolled out, the block
+starts at the top of the history and says "↑ started above the scrollback".
+Copy and Open still give the whole output, prompt included: Supreme keeps a
+plain-text copy of each block beside the terminal (up to 64 MB per block,
+then only its last rows; dropped once the block has left the history entirely).
+
+**Turning them off.** Blocks are on by default. Set `blocks = false` in
+**Preferences → Terminal (terminal.toml)**: they disappear as soon as you save,
+and new terminals get a plain prompt. After turning them back on, restart the
+terminals that were started without them.
+
+How it works: the hooks print the prompt inside a terminal link whose address
+starts with `supreme:`. The terminal keeps that link on the prompt's own
+characters, so the blocks follow the text when it scrolls, when the window is
+resized and when it is cleared.
+
+Not yet: blocks inside tmux, in shells without the hooks (fish, PowerShell,
+cmd) and on Windows hosts whose console drops terminal links.
+
 ### Links
 
 Hold Ctrl and click:
@@ -328,7 +365,8 @@ whether bash gets Supreme's hooks:
 ```toml
 shell = "powershell.exe"   # empty: wsl.exe on Windows, $SHELL on Linux/macOS
 args = []                  # empty: Supreme passes the folder (and, for bash/zsh, its hooks)
-integration = true         # false: plain bash/zsh, no running/✓/✗ marks
+integration = true         # false: plain bash/zsh, no running/✓/✗ marks and no command blocks
+blocks = true              # false: no command blocks
 ```
 
 With bash (directly or through `wsl.exe`) and zsh, Supreme adds a few lines after
@@ -338,8 +376,10 @@ lines are passed in the launch command; for zsh they go in a temporary
 the shell starts. zsh starts as a login shell on macOS, as Terminal does, and
 as a plain interactive shell elsewhere. The lines report the running command,
 its exit status and the current folder through the terminal title, so the
-sidebar can show them and relative paths can be clicked. Other shells work
-too, without those marks.
+sidebar can show them and relative paths can be clicked, and put the prompt
+inside a `supreme:` link for [command blocks](#command-blocks). A theme that
+builds the prompt (starship, oh-my-posh, powerlevel10k) still works: the link
+is added after it, on every prompt. Other shells work too, without those marks.
 
 ## Status bar
 
@@ -400,7 +440,7 @@ status bar (click it for the list), and the rest still applies.
 | `theme.toml` | `base` theme, `[editor]` colours (background, caret, selection, line numbers), `[scopes]` colours for any syntax scope |
 | `languages.toml` | `[extensions]` (`h = "C++"`) and `[files]` patterns (`"Jenkinsfile" = "Groovy"`) that beat the built-in choice |
 | `detect.toml` | Your own rules for guessing a language from text; can add to, replace or turn off the built-in ones |
-| `terminal.toml` | The program new terminals run (`shell`), its `args`, and whether bash/zsh gets Supreme's hooks (`integration`) |
+| `terminal.toml` | The program new terminals run (`shell`), its `args`, and whether bash/zsh gets Supreme's hooks (`integration`) and command blocks (`blocks`) |
 | `format.toml` | How Format File and Format Selection lay out code, per language or file pattern, and external formatters (see [Formatting](#formatting)) |
 | `syntaxes/` | Extra `.sublime-syntax` grammars, e.g. copied from a Sublime package |
 | `state.toml` | Written by Supreme: font size, the languages you set by hand per file, the terminal sessions, and the open files and folders |

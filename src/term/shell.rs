@@ -27,6 +27,7 @@ __sup_preexec() {
   case "$BASH_COMMAND" in __sup_*) return ;; esac
   __sup_ready=
   __sup_ran=1
+  __sup_unwrap
   # The whole line (`a; b`, `a | b`) is in history once it has a new number;
   # otherwise (ignorespace, history off) only the first command is known.
   local HISTTIMEFORMAT= cmd=$BASH_COMMAND h
@@ -40,18 +41,43 @@ __sup_prompt() {
   local s=$? HISTTIMEFORMAT= h
   [ -n "$__sup_ran" ] || s=
   __sup_ran=
+  __sup_s=$s
   h=$(history 1)
   [[ $h =~ ^\ *([0-9]+) ]] && __sup_hist=${BASH_REMATCH[1]}
   __sup_title "prompt:$s:${WSL_DISTRO_NAME-}:$PWD"
 }
-__sup_arm() { __sup_ready=1; }
+# The prompt goes inside an OSC 8 link (supreme:p, PS2 in supreme:c), which
+# the terminal keeps on the prompt's cells: that is where command blocks
+# start. Wrapped last, after any theme has built PS1, and put back before the
+# command runs, so a command that sets PS1 keeps its value.
+__sup_n=0
+__sup_unwrap() {
+  [ "$PS1" = "$__sup_w1" ] && PS1=$__sup_ps1
+  [ "$PS2" = "$__sup_w2" ] && PS2=$__sup_ps2
+  __sup_w1= __sup_w2=
+}
+__sup_wrap() {
+  __sup_unwrap
+  __sup_n=$((__sup_n+1))
+  __sup_ps1=$PS1 __sup_ps2=$PS2
+  PS1="\[\e]8;;supreme:p?n=$__sup_n&s=$__sup_s\a\]$PS1\[\e]8;;\a\]"
+  PS2="\[\e]8;;supreme:c\a\]$PS2\[\e]8;;\a\]"
+  __sup_w1=$PS1 __sup_w2=$PS2
+}
+__sup_arm() { __sup_wrap; __sup_ready=1; }
 trap '__sup_preexec' DEBUG
 PROMPT_COMMAND="__sup_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND};__sup_arm"
 "#;
 
 /// Starts bash with the hooks: `$0` is the base64 of `BASH_HOOKS`.
-const BASH_LAUNCH: &str =
-    "export TERM=xterm-256color COLORTERM=truecolor; exec bash --rcfile <(printf %s \"$0\" | base64 -d) -i";
+/// Bash 3.2 (macOS's `/bin/bash`) reads only as much of an rc file as `stat`
+/// says it holds, which for a pipe is nothing or a part, so it gets a
+/// here-string instead: there, a regular file already deleted when read.
+const BASH_LAUNCH: &str = concat!(
+    "export TERM=xterm-256color COLORTERM=truecolor; ",
+    "if [ \"${BASH_VERSINFO[0]}\" -lt 4 ]; then exec bash --rcfile /dev/fd/9 -i 9<<<\"$(printf %s \"$0\" | base64 -d)\"; fi; ",
+    "exec bash --rcfile <(printf %s \"$0\" | base64 -d) -i"
+);
 
 /// zsh reads its startup files from `$ZDOTDIR`, so Supreme points it at a
 /// temporary folder holding these three: `.zshenv` and `.zprofile` source the
@@ -82,8 +108,28 @@ unset _SUP_TMP
 [ -f "${ZDOTDIR:-$HOME}/.zshrc" ] && . "${ZDOTDIR:-$HOME}/.zshrc"
 __sup_ran=
 __sup_title() { printf '\033]2;__supreme__:%s\007' "$1"; }
+__sup_n=0
+__sup_unwrap() {
+  [[ "$PROMPT" == "$__sup_w1" ]] && PROMPT=$__sup_p1
+  [[ "$PS2" == "$__sup_w2" ]] && PS2=$__sup_p2
+  [[ "$RPROMPT" == "$__sup_w3" ]] && RPROMPT=$__sup_p3
+  __sup_w1= __sup_w2= __sup_w3=
+}
+# Like bash: the prompt inside a supreme:p link, PS2 in supreme:c, and the
+# right prompt in supreme:r so it stays out of copied text.
+__sup_wrap() {
+  __sup_unwrap
+  __sup_n=$((__sup_n+1))
+  __sup_p1=$PROMPT __sup_p2=$PS2 __sup_p3=$RPROMPT
+  local o=$'%{\e]8;;' c=$'\a%}' e=$'%{\e]8;;\a%}'
+  PROMPT="${o}supreme:p?n=$__sup_n&s=$1${c}${PROMPT}${e}"
+  PS2="${o}supreme:c${c}${PS2}${e}"
+  [[ -n "$RPROMPT" ]] && RPROMPT="${o}supreme:r${c}${RPROMPT}${e}"
+  __sup_w1=$PROMPT __sup_w2=$PS2 __sup_w3=$RPROMPT
+}
 __sup_preexec() {
   __sup_ran=1
+  __sup_unwrap
   __sup_title "run:${1//[[:cntrl:]]/ }"
 }
 __sup_precmd() {
@@ -91,6 +137,7 @@ __sup_precmd() {
   [ -n "$__sup_ran" ] || s=
   __sup_ran=
   __sup_title "prompt:$s::$PWD"
+  __sup_wrap "$s"
 }
 autoload -Uz add-zsh-hook
 add-zsh-hook preexec __sup_preexec
@@ -147,11 +194,14 @@ pub struct Settings {
     pub args: Vec<String>,
     /// Supreme's bash hooks: running command, exit codes, current folder.
     pub integration: bool,
+    /// Command blocks: the hooks mark the prompt, and the block under the
+    /// mouse gets a border and buttons.
+    pub blocks: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { shell: String::new(), args: Vec::new(), integration: true }
+        Self { shell: String::new(), args: Vec::new(), integration: true, blocks: true }
     }
 }
 
@@ -167,6 +217,14 @@ impl Settings {
             std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/bash".into())
         }
     }
+}
+
+/// The hooks without the line that wraps the prompt, when blocks are off.
+fn hooks_text(hooks: &str, blocks: bool) -> String {
+    if blocks {
+        return hooks.to_owned();
+    }
+    hooks.replace("__sup_arm() { __sup_wrap; ", "__sup_arm() { ").replace("  __sup_wrap \"$s\"\n", "")
 }
 
 /// How to start one session.
@@ -211,17 +269,17 @@ fn launch_for(settings: &Settings, dir: &Path, os: Os) -> Launch {
             }
             args.extend(["--cd".into(), linux]);
             if settings.integration {
-                args.extend(["--exec".into(), "bash".into(), "-c".into(), BASH_LAUNCH.into(), base64(BASH_HOOKS)]);
+                args.extend(["--exec".into(), "bash".into(), "-c".into(), BASH_LAUNCH.into(), base64(&hooks_text(BASH_HOOKS, settings.blocks))]);
                 hooks = true;
             }
         }
     } else if base == "bash" && !custom_args && settings.integration {
-        args.extend(["-c".into(), BASH_LAUNCH.replace("exec bash", &format!("exec {}", sh_quote(&program))), base64(BASH_HOOKS)]);
+        args.extend(["-c".into(), BASH_LAUNCH.replace("exec bash", &format!("exec {}", sh_quote(&program))), base64(&hooks_text(BASH_HOOKS, settings.blocks))]);
         hooks = true;
     } else if base == "zsh" && !custom_args && settings.integration {
         let flags = if os == Os::Mac { "-li" } else { "-i" };
         let launch = ZSH_LAUNCH.replace("exec zsh -i", &format!("exec {} {flags}", sh_quote(&program)));
-        args.extend(["-f".into(), "-c".into(), launch, ZSH_HOOKS.into(), zsh_shim(".zshenv"), zsh_shim(".zprofile")]);
+        args.extend(["-f".into(), "-c".into(), launch, hooks_text(ZSH_HOOKS, settings.blocks), zsh_shim(".zshenv"), zsh_shim(".zprofile")]);
         hooks = true;
     } else if base == "zsh" && !custom_args && os == Os::Mac {
         // Without the hooks, still a login shell on macOS: an app started from
@@ -464,6 +522,11 @@ args = []
 
 # integration: false starts bash/zsh without those hooks.
 integration = true
+
+# blocks: point at a command to copy it with its output, or open it as a new
+# file. false turns this off: at once here, and new terminals (or Restart)
+# get a prompt without Supreme's marks.
+blocks = true
 "#;
 
 #[cfg(test)]
@@ -498,10 +561,23 @@ mod tests {
         assert!(l.hooks);
         assert_eq!(l.distro.as_deref(), Some("Ubuntu"));
         // Own arguments: used as they are, no hooks.
-        let own = Settings { shell: "wsl.exe".into(), args: vec!["-d".into(), "Arch".into()], integration: true };
+        let own = Settings { shell: "wsl.exe".into(), args: vec!["-d".into(), "Arch".into()], integration: true, blocks: true };
         let l = launch_for(&own, Path::new(r"C:\x"), Os::Windows);
         assert_eq!(l.args, ["-d", "Arch"]);
         assert!(!l.hooks);
+    }
+
+    #[test]
+    fn blocks_are_on_unless_turned_off() {
+        assert!(toml::from_str::<Settings>("").unwrap().blocks);
+        assert!(!toml::from_str::<Settings>("blocks = false").unwrap().blocks);
+        for hooks in [BASH_HOOKS, ZSH_HOOKS] {
+            // Only the definition is left, never a call; the marks stay.
+            let off = hooks_text(hooks, false);
+            assert_eq!(hooks.matches("__sup_wrap").count(), 2);
+            assert_eq!(off.matches("__sup_wrap").count(), 1);
+            assert!(off.contains("prompt:$s"));
+        }
     }
 
     #[test]

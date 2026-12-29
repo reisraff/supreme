@@ -21,6 +21,9 @@ regex = "1"
 serde_json = "1"
 # Terminals: escape codes, screen grid, scrollback and the PTY (Unix pty, Windows ConPTY)
 alacritty_terminal = "0.25"
+# The PTY wrapper that copies output into the command-block transcript has to
+# name alacritty's poller types; same version as alacritty_terminal uses
+polling = "3"
 # Sidebar Delete sends files to the Recycle Bin / Trash
 trash = "5"
 
