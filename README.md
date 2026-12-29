@@ -23,6 +23,7 @@ with a `subl`-style launcher (`sup`).
 - Syntax highlighting for 194 languages, guessed from the text when there's no file name
 - Command palette
 - Built-in terminals, with WSL bash on Windows, that show what's running and whether it worked
+- Command blocks: copy a command with its whole output, or open it as a new file, even past the scrollback
 - Colours, languages and the shell set in plain TOML files that apply on save
 
 The full guide, with every feature, shortcut, setting and known limit, is in

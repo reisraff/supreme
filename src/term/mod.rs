@@ -5,15 +5,17 @@
 //! bash hooks report, `keys` encodes keys. The renderer and input handling
 //! started from `egui_term` 0.1 (MIT, Ilia Shvyrialkin).
 
+pub mod blocks;
 pub mod engine;
 #[cfg(windows)]
 mod job;
 pub mod keys;
 pub mod shell;
+pub mod transcript;
 pub mod view;
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -60,6 +62,8 @@ pub struct Session {
     pub cwd: Option<String>,
     pub distro: Option<String>,
     pub started: Option<Instant>,
+    /// Last time transcripts of blocks gone from the scrollback were dropped.
+    pruned: Option<Instant>,
 }
 
 impl Session {
@@ -80,6 +84,7 @@ impl Session {
             cwd: None,
             distro: None,
             started: None,
+            pruned: None,
         }
     }
 
@@ -176,7 +181,23 @@ impl Session {
             self.unseen = false;
             self.finished = None;
         }
+        self.prune();
         copy
+    }
+
+    /// Every few seconds, drops the transcripts of blocks that have left the
+    /// scrollback (all but the one just before the oldest prompt still there).
+    fn prune(&mut self) {
+        const EVERY: Duration = Duration::from_secs(3);
+        let Some(engine) = &self.engine else { return };
+        if !self.launch.as_ref().is_some_and(|l| l.hooks) || self.pruned.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.pruned = Some(Instant::now());
+        let oldest = blocks::oldest_prompt(engine.term.lock().grid());
+        if let (Some(n), Ok(mut t)) = (oldest, engine.transcript.lock()) {
+            t.keep_from(n.saturating_sub(1));
+        }
     }
 
     /// A path printed in this session, as a file this program can open.
@@ -238,6 +259,59 @@ mod tests {
         assign_names(&mut v);
         let names: Vec<&str> = v.iter().map(Session::name).collect();
         assert_eq!(names, ["supreme", "tecbinary", "build", "supreme 3"]);
+    }
+
+    /// Runs a real shell with the hooks in a PTY and reads its blocks back:
+    /// the prompt links must reach the grid, with commands and exit codes.
+    #[cfg(unix)]
+    fn hooks_make_blocks(shell: &str) {
+        use std::time::{Duration, Instant};
+        if !Path::new(shell).exists() {
+            eprintln!("{shell} not installed, skipped");
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("supreme-hooks-{}-{}", std::process::id(), folder_name(Path::new(shell))));
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = Settings { shell: shell.into(), ..Settings::default() };
+        let mut launch = shell::launch(&settings, &home);
+        assert!(launch.hooks);
+        launch.env.insert("HOME".into(), home.display().to_string());
+        launch.env.insert("ZDOTDIR".into(), home.display().to_string());
+        let ctx = egui::Context::default();
+        let mut engine = Engine::spawn(&launch, &ctx, 1).unwrap();
+        engine.write(b"echo one\rfalse\r".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let found = loop {
+            engine.poll(&|_| alacritty_terminal::vte::ansi::Rgb { r: 0, g: 0, b: 0 });
+            let list = {
+                let term = engine.term.lock();
+                blocks::scan(term.grid(), None, term.grid().cursor.point.line.0)
+                    .into_iter()
+                    .map(|b| (b.command.clone().unwrap_or_default(), b.status, blocks::text(term.grid(), &b)))
+                    .collect::<Vec<_>>()
+            };
+            if list.len() >= 2 || Instant::now() > deadline {
+                break list;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(found.len(), 2, "{shell}: {found:?}");
+        assert_eq!((found[0].0.as_str(), found[0].1), ("echo one", Some(0)));
+        assert!(found[0].2.ends_with("echo one\none"), "{:?}", found[0].2);
+        assert_eq!((found[1].0.as_str(), found[1].1), ("false", Some(1)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_hooks_make_blocks() {
+        hooks_make_blocks("/bin/bash");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zsh_hooks_make_blocks() {
+        hooks_make_blocks("/bin/zsh");
     }
 
     #[test]
