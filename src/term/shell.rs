@@ -70,8 +70,14 @@ PROMPT_COMMAND="__sup_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND};__sup_arm"
 "#;
 
 /// Starts bash with the hooks: `$0` is the base64 of `BASH_HOOKS`.
-const BASH_LAUNCH: &str =
-    "export TERM=xterm-256color COLORTERM=truecolor; exec bash --rcfile <(printf %s \"$0\" | base64 -d) -i";
+/// Bash 3.2 (macOS's `/bin/bash`) reads only as much of an rc file as `stat`
+/// says it holds, which for a pipe is nothing or a part, so it gets a
+/// here-string instead: there, a regular file already deleted when read.
+const BASH_LAUNCH: &str = concat!(
+    "export TERM=xterm-256color COLORTERM=truecolor; ",
+    "if [ \"${BASH_VERSINFO[0]}\" -lt 4 ]; then exec bash --rcfile /dev/fd/9 -i 9<<<\"$(printf %s \"$0\" | base64 -d)\"; fi; ",
+    "exec bash --rcfile <(printf %s \"$0\" | base64 -d) -i"
+);
 
 /// zsh reads its startup files from `$ZDOTDIR`, so Supreme points it at a
 /// temporary folder holding these three: `.zshenv` and `.zprofile` source the
